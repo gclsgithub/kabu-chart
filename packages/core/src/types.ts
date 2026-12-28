@@ -1,4 +1,5 @@
 import type { PriceLimits, TickClass } from '@kabu-chart/rules-jp'
+import type { MarginBalance } from './margin'
 
 export const PERIODS = ['timeline', '1m', '5m', '15m', '60m', '1d', '1w', '1M'] as const
 export type PeriodId = (typeof PERIODS)[number]
@@ -60,10 +61,14 @@ export interface ChartDataAdapter {
   getSymbol(code: string, signal: AbortSignal): Promise<SymbolMeta>
   getBars(request: BarRequest): Promise<BarPage>
   subscribeBar?(request: { readonly code: string; readonly period: PeriodId }, handlers: StreamHandlers): () => void
+  /** 信用残，按申込日 */
+  getMarginBalance?(code: string, signal: AbortSignal): Promise<readonly MarginBalance[]>
   getFloatShares?(code: string, signal: AbortSignal): Promise<readonly FloatShares[]>
 }
 
-export type IssueCode = 'invalid-bar' | 'invalid-symbol' | 'symbol-failed' | 'load-failed' | 'history-failed' | 'optional-data-failed' | 'invalid-rule-table'
+export type IssueCode =
+  | 'invalid-bar' | 'invalid-symbol' | 'symbol-failed' | 'load-failed' | 'history-failed' | 'optional-data-failed'
+  | 'invalid-rule-table' | 'invalid-trade' | 'unmatched-trade' | 'indicator-failed'
 
 export interface ChartIssue {
   readonly code: IssueCode
