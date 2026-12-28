@@ -47,6 +47,7 @@ const CHART_PERIODS: Record<PeriodId, Period> = {
 
 export interface CursorPosition {
   readonly index: number
+  /** 这根 K 线的横坐标 */
   readonly x: number
 }
 
@@ -518,7 +519,10 @@ export class ChartView {
 
   #emitCursor(x: number): void {
     const index = this.#indexAt(x)
-    if (index !== null) this.events.onCursor({ index, x })
+    if (index === null) return
+    // 光标在空白处时取最近一根 K 线的位置，信息面板据此避开它
+    const bar = this.#chart.convertToPixel({ dataIndex: index }, { paneId: CANDLE_PANE }) as { x?: number }
+    this.events.onCursor({ index, x: bar.x ?? x })
   }
 
   #indexAt(x: number): number | null {

@@ -67,3 +67,23 @@ test('区间统计和信息面板同时显示时互不遮挡', async ({ page, is
   await page.mouse.move(x, y)
   expect(await isApart()).toBe(true)
 })
+
+test('K 线很少时，光标在左侧空白处，信息面板不盖住右边的 K 线', async ({ page, isMobile }) => {
+  test.skip(isMobile, '悬停')
+  const canvas = await openReady(page)
+  await page.locator('kabu-chart').evaluate((node) => {
+    const start = Date.parse('2026-12-21T00:00:00+09:00')
+    const bars = [0, 1, 2].map((day) => ({ timestamp: start + day * 86_400_000, open: 100, high: 110, low: 95, close: 105, volume: 10 }))
+    Object.assign(node, {
+      adapter: {
+        getSymbol: async (code: string) => ({ code, name: code, market: 'DEMO', tickClass: 'standard', pricePrecision: 0, basePrice: 100, adjusted: true }),
+        getBars: async () => ({ bars, hasMore: false }),
+      },
+    })
+  })
+  await expect(page.getByTestId('quote')).toContainText('105')
+  const { x, y } = await pointIn(canvas, 0.2)
+  await page.mouse.move(x, y)
+  await expect(page.getByTestId('info')).toBeVisible()
+  await expect(page.getByTestId('info')).toHaveAttribute('data-side', 'left')
+})
