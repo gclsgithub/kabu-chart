@@ -420,12 +420,12 @@ export class ChartView {
 
   /** 用 pointer 事件，因为 KLineChart 会阻止触摸产生 click。 */
   #detectTap(signal: AbortSignal): void {
-    let start: { readonly x: number; readonly y: number; readonly time: number } | null = null
+    let start: { readonly x: number; readonly y: number; readonly time: number; readonly hasSelection: boolean } | null = null
     this.#surface.addEventListener('pointerdown', ({ clientX: x, clientY: y, isPrimary, button }) => {
       // 画线和选区间的点击由图层处理
       const time = performance.now()
       const isFree = this.overlays.pending === null && this.events.canTap() && time - this.#lastMoveAt > GLIDE_GAP
-      start = isPrimary && button === 0 && isFree ? { x, y, time } : null
+      start = isPrimary && button === 0 && isFree ? { x, y, time, hasSelection: this.overlays.hasSelection } : null
     }, { signal, capture: true, passive: true })
     this.#surface.addEventListener('pointercancel', () => { start = null }, { signal })
     this.#surface.addEventListener('pointerup', ({ clientX, clientY }) => {
@@ -442,7 +442,12 @@ export class ChartView {
       if (price === undefined) return
       // KLineChart 在这之后才通知点中了画线或买卖点，那样的点击不用来选价格
       const clicks = this.overlays.clicks
-      setTimeout(() => { if (!signal.aborted && this.overlays.clicks === clicks) this.events.onTap(price) })
+      setTimeout(() => {
+        if (signal.aborted || this.overlays.clicks !== clicks) return
+        // 有选中的画线时，点空白处只取消选中
+        if (from.hasSelection) this.overlays.deselect()
+        else this.events.onTap(price)
+      })
     }, { signal })
   }
 

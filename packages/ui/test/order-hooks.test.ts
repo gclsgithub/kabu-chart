@@ -136,28 +136,69 @@ test.each([[8, 30], [8, 2200], [40, 30], [40, 1700]])('拖动后图表还在滑�
   expect(handlers.onTap).toHaveBeenCalledOnce()
 })
 
-test('连续点两次画线，第二次也不选价格', async () => {
-  const { chart, handlers } = await mount()
-  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-  chart.shadowRoot!.querySelector<HTMLElement>('[data-testid="tools"]')!.click()
-  chart.shadowRoot!.querySelector<HTMLElement>('[data-key="horizontalStraightLine"]')!.click()
-  const target = chart.shadowRoot!.querySelector<HTMLElement>('.canvas [tabindex] canvas')!
-  const click = async (y: number) => {
-    const init = { clientX: 300, clientY: y, isPrimary: true, bubbles: true, composed: true, button: 0 }
-    target.dispatchEvent(new MouseEvent('mousemove', init))
-    await wait(30)
-    for (const step of ['down', 'up']) {
-      target.dispatchEvent(new PointerEvent(`pointer${step}`, init))
-      target.dispatchEvent(new MouseEvent(`mouse${step}`, init))
-    }
-    await wait(60)
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+function drawing(chart: KabuChartElement) {
+  const find = (selector: string) => chart.shadowRoot!.querySelector<HTMLElement>(selector)!
+  const target = find('.canvas [tabindex] canvas')
+  return {
+    start: () => { find('[data-testid="tools"]').click(); find('[data-key="horizontalStraightLine"]').click() },
+    isSelected: () => find('.detail')?.hidden === false,
+    key: (key: string) => find('.canvas [tabindex]').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })),
+    click: async (y: number) => {
+      const init = { clientX: 300, clientY: y, isPrimary: true, bubbles: true, composed: true, button: 0 }
+      target.dispatchEvent(new MouseEvent('mousemove', init))
+      await wait(30)
+      for (const step of ['down', 'up']) {
+        target.dispatchEvent(new PointerEvent(`pointer${step}`, init))
+        target.dispatchEvent(new MouseEvent(`mouse${step}`, init))
+      }
+      await wait(60)
+    },
   }
+}
+
+test('连续点两次画线不选价格；点空白处只取消选中，再点一次才选价格', async () => {
+  const { chart, handlers } = await mount()
+  const { start, click, isSelected } = drawing(chart)
+  start()
   await click(200)
   await wait(700)
   await click(200)
   await click(200)
-  expect(handlers.onTap).not.toHaveBeenCalled()
+  expect(isSelected()).toBe(true)
+  await wait(700)
   await click(120)
+  expect(isSelected()).toBe(false)
+  expect(handlers.onTap).not.toHaveBeenCalled()
+  await wait(700)
+  await click(120)
+  expect(handlers.onTap).toHaveBeenCalledOnce()
+})
+
+test('用键盘画的线也一样：点空白处先取消选中', async () => {
+  const { chart, handlers } = await mount()
+  const { start, click, key, isSelected } = drawing(chart)
+  start()
+  key('ArrowLeft')
+  key('Enter')
+  expect(isSelected()).toBe(true)
+  await click(400)
+  expect(isSelected()).toBe(false)
+  expect(handlers.onTap).not.toHaveBeenCalled()
+  await wait(700)
+  await click(400)
+  expect(handlers.onTap).toHaveBeenCalledOnce()
+})
+
+test('换品种后，之前选中的画线不影响第一次轻点', async () => {
+  const { chart, handlers } = await mount()
+  const { start, click, key } = drawing(chart)
+  start()
+  key('ArrowLeft')
+  key('Enter')
+  chart.setAttribute('symbol', 'B')
+  await settle()
+  await click(400)
   expect(handlers.onTap).toHaveBeenCalledOnce()
 })
 

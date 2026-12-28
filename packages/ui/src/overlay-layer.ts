@@ -36,6 +36,10 @@ export class OverlayLayer {
 
   get clicks(): number { return this.#clicks }
   get pending(): 'drawing' | 'range' | null { return this.#pending }
+  get hasSelection(): boolean { return this.#selectedId !== null }
+
+  /** 键盘画的线由程序选中，KLineChart 不会通知取消，所以要自己清除。 */
+  deselect(): void { if (this.#selectedId !== null) this.#select(null) }
 
   startDrawing(tool: DrawingTool): void {
     this.cancel()
@@ -154,6 +158,7 @@ export class OverlayLayer {
       // 点另一条线时，旧线的取消选中发生在新线的点击之后
       onDeselected: ({ overlay }) => { if (overlay.id === this.#selectedId) this.#select(null) },
       onRemoved: ({ overlay }) => {
+        if (overlay.id === this.#selectedId && this.#isSilent) this.#selectedId = null
         if (this.#isSilent) return
         this.#select(null)
         this.#emitDrawings(overlay.id)
