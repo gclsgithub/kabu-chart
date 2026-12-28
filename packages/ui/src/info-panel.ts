@@ -1,4 +1,4 @@
-import type { BarInfo, PeriodId } from '@kabu-chart/core'
+import type { BarInfo, PeriodId, TradeGroup } from '@kabu-chart/core'
 import { element } from './dom'
 import { formatPrice, formatRate, formatSigned, formatTime, formatVolume } from './format'
 import type { MessageKey } from './i18n'
@@ -7,6 +7,8 @@ export interface InfoContext {
   readonly period: PeriodId
   readonly precision: number
   readonly messages: Record<MessageKey, string>
+  /** 当前 K 线上的成交，键盘用户从这里读取 */
+  readonly trades?: readonly TradeGroup[]
 }
 
 type Direction = 'up' | 'down' | 'flat'
@@ -16,7 +18,7 @@ export function directionOf(change: number | null): Direction {
   return change > 0 ? 'up' : 'down'
 }
 
-export function infoRows(info: BarInfo, { period, precision, messages }: InfoContext) {
+export function infoRows(info: BarInfo, { period, precision, messages, trades = [] }: InfoContext) {
   const direction = directionOf(info.change)
   const price = (value: number | null): string => formatPrice(value, precision)
   const rows: { label: string; value: string; direction?: Direction }[] = [
@@ -34,6 +36,9 @@ export function infoRows(info: BarInfo, { period, precision, messages }: InfoCon
     { label: messages['info.turnover'], value: formatRate(info.turnoverRate) },
     ...info.averages.map(({ period: days, value }) => ({
       label: `MA${days}`, value: formatPrice(value, Math.max(precision, 1)),
+    })),
+    ...trades.map(({ side, quantity, averagePrice }) => ({
+      label: messages[`trade.${side}`], value: `${formatVolume(quantity)} @ ${formatPrice(averagePrice, Math.max(precision, 1))}`,
     })),
   ]
   return rows

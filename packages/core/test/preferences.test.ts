@@ -8,12 +8,14 @@ function memoryStorage(initial: string | null = null) {
 
 test('保存后可以恢复', () => {
   const storage = memoryStorage()
-  const saved: Preferences = { period: '5m', subIndicators: ['KDJ', 'RSI'], colorScheme: 'red-green', theme: 'dark' }
+  const saved: Preferences = {
+    period: '5m', subIndicators: ['KDJ', 'RSI'], mainIndicator: 'ICHIMOKU', ichimokuParams: [7, 22, 44], colorScheme: 'red-green', theme: 'dark',
+  }
   expect(savePreferences(storage, saved)).toBe(true)
   expect(loadPreferences(storage)).toEqual(saved)
 })
 
-test.each(['{坏数据', 'null', '[]', '{"period":"2h","subIndicators":"VOL","theme":1}'])('内容无效时使用默认值：%s', (text) => {
+test.each(['{坏数据', 'null', '[]', '{"period":"2h","subIndicators":"VOL","theme":1,"ichimokuParams":[0,26,52]}'])('内容无效时使用默认值：%s', (text) => {
   expect(loadPreferences(memoryStorage(text))).toEqual(DEFAULT_PREFERENCES)
 })
 

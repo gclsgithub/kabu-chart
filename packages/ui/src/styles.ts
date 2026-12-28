@@ -32,6 +32,23 @@ button:focus-visible, .canvas:has(:focus-visible) { outline: 2px solid var(--tex
 .info dd { margin: 0; text-align: right; white-space: nowrap; }
 [data-direction="up"] { color: var(--up); }
 [data-direction="down"] { color: var(--down); }
+.menu { position: absolute; top: 0; right: 0; z-index: 2; width: min(300px, 100%); max-height: 100%; overflow-y: auto; display: grid;
+  grid-template-columns: 1fr 1fr; background: var(--surface); border: 1px solid var(--line); border-radius: 0 0 0 6px; }
+.menu button { text-align: left; padding: 0 10px; }
+.menu button[aria-pressed="true"] { font-weight: 700; box-shadow: inset 3px 0 var(--accent); }
+.menu button:disabled { color: var(--muted); opacity: .6; cursor: default; }
+.params { grid-column: 1 / -1; display: flex; gap: 8px; padding: 4px 10px 8px; }
+.params label { flex: 1; color: var(--muted); font-size: 12px; }
+.params input { width: 100%; min-height: 44px; font: inherit; font-size: 16px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; }
+.params input[aria-invalid="true"] { border: 2px solid var(--up); }
+.detail { position: absolute; left: 4px; bottom: calc(100% - var(--sub-top, 100%) + 4px); z-index: 1; max-width: calc(100% - 72px); max-height: 60%;
+  overflow-y: auto; background: var(--surface); border: 1px solid var(--accent); border-radius: 4px; font-size: 12px; }
+.detail-head { display: flex; align-items: center; gap: 8px; padding-left: 8px; }
+.detail-head strong { flex: 1; }
+.detail dl { display: grid; grid-template-columns: auto auto; gap: 1px 10px; margin: 0; padding: 0 8px 6px; }
+.detail dt { color: var(--muted); }
+.detail dd { margin: 0; text-align: right; }
 .cover { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
   background: var(--surface); text-align: center; padding: 16px; }
 .notice { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: center; justify-content: space-between; padding: 0 10px; min-height: 32px; border-bottom: 1px solid var(--line); font-weight: 600; }

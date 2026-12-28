@@ -1,7 +1,10 @@
+import { DEFAULT_ICHIMOKU, isIchimokuParams, type IchimokuParams } from './ichimoku'
 import { PERIODS, type PeriodId } from './types'
 
 export const SUB_INDICATORS = ['VOL', 'MACD', 'KDJ', 'RSI', 'WR', 'OBV'] as const
 export type SubIndicator = (typeof SUB_INDICATORS)[number]
+export const MAIN_INDICATORS = ['MA', 'ICHIMOKU'] as const
+export type MainIndicator = (typeof MAIN_INDICATORS)[number]
 export const COLOR_SCHEMES = ['red-blue', 'red-green', 'green-red'] as const
 export type ColorScheme = (typeof COLOR_SCHEMES)[number]
 export const THEMES = ['light', 'dark'] as const
@@ -10,6 +13,8 @@ export type Theme = (typeof THEMES)[number]
 export interface Preferences {
   readonly period: PeriodId
   readonly subIndicators: readonly [SubIndicator, SubIndicator]
+  readonly mainIndicator: MainIndicator
+  readonly ichimokuParams: IchimokuParams
   readonly colorScheme: ColorScheme
   readonly theme: Theme
 }
@@ -17,6 +22,8 @@ export interface Preferences {
 export const DEFAULT_PREFERENCES: Preferences = {
   period: '1d',
   subIndicators: ['VOL', 'MACD'],
+  mainIndicator: 'MA',
+  ichimokuParams: DEFAULT_ICHIMOKU,
   colorScheme: 'red-blue',
   theme: 'light',
 }
@@ -37,6 +44,8 @@ export function loadPreferences(storage: PreferenceStorage | null): Preferences 
     return {
       period: pick(PERIODS, saved?.period, DEFAULT_PREFERENCES.period),
       subIndicators: [pick(SUB_INDICATORS, subs[0], first), pick(SUB_INDICATORS, subs[1], second)],
+      mainIndicator: pick(MAIN_INDICATORS, saved?.mainIndicator, DEFAULT_PREFERENCES.mainIndicator),
+      ichimokuParams: isIchimokuParams(saved?.ichimokuParams) ? saved.ichimokuParams : DEFAULT_ICHIMOKU,
       colorScheme: pick(COLOR_SCHEMES, saved?.colorScheme, DEFAULT_PREFERENCES.colorScheme),
       theme: pick(THEMES, saved?.theme, DEFAULT_PREFERENCES.theme),
     }
