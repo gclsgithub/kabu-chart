@@ -1,0 +1,175 @@
+// @vitest-environment jsdom
+import type { Bar, ChartDataAdapter, ChartIssue, StreamHandlers, SymbolMeta } from '@kabu-chart/core'
+import type { RuleTable } from '@kabu-chart/rules-jp'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { defineKabuChart, KabuChartElement } from '../src/kabu-chart-element'
+
+const START = Date.parse('2026-12-24T00:00:00+09:00')
+const DAY = 86_400_000
+const CLOSES: Record<string, number> = { A: 105, B: 208 }
+
+const barsOf = (code: string): Bar[] =>
+  [0, 1].map((i) => ({ timestamp: START + i * DAY, open: 100, high: 300, low: 90, close: CLOSES[code] ?? 100, volume: 10 }))
+const symbolOf = (code: string): SymbolMeta => ({
+  code, name: `N-${code}`, market: 'M', tickClass: 'standard', pricePrecision: 0, basePrice: 100, adjusted: true,
+})
+
+async function getSymbol(code: string): Promise<SymbolMeta> {
+  if (code === 'BAD') throw new Error('symbol service down')
+  return symbolOf(code)
+}
+const getBars: ChartDataAdapter['getBars'] = async ({ code }) => ({ bars: barsOf(code), hasMore: false })
+
+const createAdapter = (overrides: Partial<ChartDataAdapter> = {}) => ({
+  ...overrides,
+  getSymbol: vi.fn<ChartDataAdapter['getSymbol']>(overrides.getSymbol ?? getSymbol),
+  getBars: vi.fn<ChartDataAdapter['getBars']>(overrides.getBars ?? getBars),
+})
+
+const issues: ChartIssue[] = []
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30))
+const part = (chart: KabuChartElement, selector: string) => chart.shadowRoot!.querySelector<HTMLElement>(selector)!
+const clickPeriod = (chart: KabuChartElement, id: string) => part(chart, `[data-period="${id}"]`).click()
+const pressLeft = (chart: KabuChartElement) =>
+  part(chart, '.canvas [tabindex]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+
+async function mount(adapter: ChartDataAdapter, symbol = 'A'): Promise<KabuChartElement> {
+  const chart = document.createElement('kabu-chart') as KabuChartElement
+  chart.setAttribute('persist', 'off')
+  chart.setAttribute('symbol', symbol)
+  chart.addEventListener('kabu-issue', (event) => issues.push((event as CustomEvent<ChartIssue>).detail))
+  chart.adapter = adapter
+  document.body.append(chart)
+  await settle()
+  return chart
+}
+
+beforeAll(() => {
+  // jsdom 没有 canvas 和布局，这里只提供不出错的替身；绘制结果由 e2e/ 检查
+  const context = new Proxy({}, { get: (_, key) => (key === 'measureText' ? () => ({ width: 10 }) : () => undefined), set: () => true })
+  HTMLCanvasElement.prototype.getContext = (() => context) as never
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  window.matchMedia ??= (() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) as never
+})
+afterEach(() => {
+  document.body.replaceChildren()
+  issues.length = 0
+})
+
+test('组件注册前设置的属性在注册后仍然有效', async () => {
+  const early = document.createElement('kabu-chart') as KabuChartElement
+  early.setAttribute('persist', 'off')
+  early.setAttribute('symbol', 'A')
+  document.body.append(early)
+  early.adapter = createAdapter()
+  defineKabuChart()
+  await settle()
+  expect(part(early, '.name').textContent).toBe('N-A A')
+  expect(part(early, '.quote').textContent).toContain('105')
+})
+
+test('新品种加载失败后切换周期，不显示旧品种', async () => {
+  const adapter = createAdapter()
+  const chart = await mount(adapter)
+  chart.setAttribute('symbol', 'BAD')
+  await settle()
+  adapter.getBars.mockClear()
+  clickPeriod(chart, '1w')
+  await settle()
+  expect(adapter.getBars).not.toHaveBeenCalled()
+  expect(part(chart, '.cover').hidden).toBe(false)
+  expect(part(chart, '.name').textContent).toBe('BAD')
+  expect(part(chart, '.quote').textContent).toBe('')
+})
+
+test('新品种等待期间切换周期，完成后按新周期加载新品种', async () => {
+  let finish = (): void => undefined
+  const adapter = createAdapter({
+    getSymbol: (code) => (code === 'B' ? new Promise((resolve) => { finish = () => resolve(symbolOf(code)) }) : Promise.resolve(symbolOf(code))),
+  })
+  const chart = await mount(adapter)
+  chart.setAttribute('symbol', 'B')
+  adapter.getBars.mockClear()
+  clickPeriod(chart, '1w')
+  await settle()
+  expect(adapter.getBars).not.toHaveBeenCalled()
+  finish()
+  await settle()
+  expect(adapter.getBars.mock.calls.map(([request]) => request)).toMatchObject([{ code: 'B', period: '1w' }])
+  expect(part(chart, '.quote').textContent).toContain('208')
+})
+
+test('不理会取消信号的旧品种结果被丢弃', async () => {
+  const pending = new Map<string, () => void>()
+  const adapter = createAdapter({
+    getSymbol: (code) => new Promise((resolve) => pending.set(code, () => resolve(symbolOf(code)))),
+  })
+  const chart = await mount(adapter)
+  chart.setAttribute('symbol', 'B')
+  pending.get('B')!()
+  await settle()
+  pending.get('A')!()
+  await settle()
+  expect(part(chart, '.name').textContent).toBe('N-B B')
+  expect(part(chart, '.quote').textContent).toContain('208')
+})
+
+test('新品种的 K 线到达前，不用旧 K 线计算报价', async () => {
+  const adapter = createAdapter({
+    getBars: ({ code }) => (code === 'B' ? new Promise(() => undefined) : Promise.resolve({ bars: barsOf(code), hasMore: false })),
+  })
+  const chart = await mount(adapter)
+  chart.setAttribute('symbol', 'B')
+  await settle()
+  chart.setAttribute('locale', 'en')
+  pressLeft(chart)
+  expect(part(chart, '.quote').textContent).toBe('')
+  expect(part(chart, '.info').hidden).toBe(true)
+})
+
+test('加载失败时显示原因，且不当作 HTML', async () => {
+  const chart = await mount(createAdapter({ getSymbol: async () => { throw new Error('<img src=x> down') } }))
+  expect(part(chart, '.cover').textContent).toContain('<img src=x> down')
+  expect(part(chart, '.cover img')).toBeNull()
+  expect(issues.map((issue) => issue.code)).toEqual(['symbol-failed'])
+})
+
+test('流通股数格式错误时上报，光标信息仍可用', async () => {
+  const chart = await mount(createAdapter({ getFloatShares: async () => ({}) as never }))
+  pressLeft(chart)
+  expect(part(chart, '.info').hidden).toBe(false)
+  expect(issues.map((issue) => issue.code)).toEqual(['optional-data-failed'])
+})
+
+test('早于最后一根的推送不改变报价', async () => {
+  let handlers: StreamHandlers | undefined
+  const chart = await mount(createAdapter({ subscribeBar: (_, value) => { handlers = value; return () => undefined } }))
+  const [older, latest] = barsOf('A') as [Bar, Bar]
+  handlers!.onBar({ ...older, close: 111 })
+  expect(part(chart, '.quote').textContent).toContain('105')
+  handlers!.onBar({ ...latest, close: 112 })
+  expect(part(chart, '.quote').textContent).toContain('112')
+})
+
+test('移出页面后再放回，不残留旧的面板和提示', async () => {
+  const adapter = createAdapter()
+  const chart = await mount(adapter)
+  pressLeft(chart)
+  expect(part(chart, '.info').hidden).toBe(false)
+  chart.remove()
+  adapter.getSymbol.mockImplementation(() => new Promise(() => undefined))
+  document.body.append(chart)
+  expect(part(chart, '.info').hidden).toBe(true)
+  expect(part(chart, '.quote').textContent).toBe('')
+  expect(part(chart, '.cover').hidden).toBe(false)
+})
+
+test('有错误的规则表被忽略并上报', async () => {
+  const chart = await mount(createAdapter())
+  const broken: RuleTable = {
+    effectiveFrom: '2020-01-01', source: { url: 'https://example.com', checkedOn: '2020-01-01' },
+    ticks: { standard: [{ upTo: null, tick: 1 }], topix500: [{ upTo: null, tick: 1 }] }, limits: [],
+  }
+  chart.ruleTables = [broken]
+  expect(issues).toMatchObject([{ code: 'invalid-rule-table', message: 'limits: 表格为空' }])
+})

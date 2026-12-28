@@ -1,4 +1,7 @@
-import type { Bar, SymbolMeta } from './types'
+import type { Bar, FloatShares, SymbolMeta } from './types'
+
+const MAX_PRICE_PRECISION = 8
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 
 const isPositive = (value: unknown): boolean => typeof value === 'number' && Number.isFinite(value) && value > 0
 
@@ -38,10 +41,17 @@ export function findSymbolProblem(symbol: SymbolMeta): string | null {
   if (typeof symbol !== 'object' || symbol === null) return '品种信息不是对象'
   if (!symbol.code || !symbol.name) return '缺少代码或名称'
   if (symbol.tickClass !== 'standard' && symbol.tickClass !== 'topix500') return '呼値类别无效'
-  if (!Number.isInteger(symbol.pricePrecision) || symbol.pricePrecision < 0) return '价格小数位无效'
+  const precision = symbol.pricePrecision
+  if (!Number.isInteger(precision) || precision < 0 || precision > MAX_PRICE_PRECISION) return '价格小数位无效'
   if (!isPositive(symbol.basePrice)) return '基準値段无效'
   if (typeof symbol.adjusted !== 'boolean') return '没有声明是否已复权'
   const limits = symbol.priceLimits
   if (limits && !(isPositive(limits.lower) && limits.upper > limits.lower)) return '涨跌停价格无效'
   return null
+}
+
+export function findFloatSharesProblem(history: readonly FloatShares[]): string | null {
+  if (!Array.isArray(history)) return '流通股数不是数组'
+  const invalid = history.findIndex((item) => !item || !DATE_PATTERN.test(item.effectiveFrom) || !isPositive(item.shares))
+  return invalid === -1 ? null : `第 ${invalid + 1} 条流通股数无效`
 }

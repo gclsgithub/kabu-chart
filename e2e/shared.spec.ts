@@ -22,6 +22,36 @@ test('分时默认显示最后一个交易日全天', async ({ page }) => {
   expect(await infoDate(page)).toMatch(/^2026-12-25 09:/)
 })
 
+test('窄屏分时显示全天，宽度改变后重新适配', async ({ page }) => {
+  await page.setViewportSize({ width: 300, height: 640 })
+  const canvas = await openReady(page)
+  await page.getByRole('button', { name: '分時', exact: true }).click()
+  await expect(page.locator('.cover')).toBeHidden()
+  const dateAtLeft = async (): Promise<string> => {
+    const point = await pointIn(canvas, 0.03)
+    await page.mouse.move(point.x + 2, point.y)
+    await page.mouse.move(point.x, point.y)
+    return infoDate(page)
+  }
+  await expect.poll(dateAtLeft).toMatch(/^2026-12-25 09:/)
+  await page.setViewportSize({ width: 900, height: 640 })
+  await expect.poll(dateAtLeft).toMatch(/^2026-12-25 09:/)
+})
+
+test('60 分钟线从下午开盘时刻重新分段', async ({ page }) => {
+  const canvas = await openReady(page)
+  await page.getByRole('button', { name: '60分', exact: true }).click()
+  await expect(page.locator('.cover')).toBeHidden()
+  await page.getByRole('application').focus()
+  const times: string[] = []
+  for (let i = 0; i < 6; i += 1) {
+    await page.keyboard.press('ArrowLeft')
+    times.push((await infoDate(page)).slice(-5))
+  }
+  expect(times).toEqual(['14:30', '13:30', '12:30', '11:00', '10:00', '09:00'])
+  await expect(canvas).toBeVisible()
+})
+
 test('点副图标题直接换指标，并在刷新后恢复', async ({ page }) => {
   await openReady(page)
   await expect(page.getByTestId('sub-0')).toHaveText('VOL ▸')

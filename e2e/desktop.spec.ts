@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { infoDate, infoValue, openReady, pointIn } from './helpers'
 
 test.beforeEach(({}, info) => test.skip(info.project.name !== 'desktop', '仅电脑'))
@@ -43,21 +43,40 @@ test('方向键移出屏幕时图表跟随，每次只移动一根', async ({ pa
     await page.keyboard.press('ArrowLeft')
     dates.push(await infoDate(page))
   }
-  expect(new Set(dates).size).toBe(260)
-  const gaps = dates.slice(1).map((date, i) => (Date.parse(dates[i]!) - Date.parse(date)) / 86_400_000)
-  expect(Math.max(...gaps)).toBe(3)
+  const weekdays: string[] = []
+  for (let day = Date.parse('2026-12-25'); weekdays.length < 260; day -= 86_400_000) {
+    if (![0, 6].includes(new Date(day).getUTCDay())) weekdays.push(new Date(day).toISOString().slice(0, 10))
+  }
+  expect(dates).toEqual(weekdays)
 })
+
+async function dateAt(page: Page, canvas: Locator, xRatio: number): Promise<number> {
+  const point = await pointIn(canvas, xRatio)
+  await page.mouse.move(point.x + 1, point.y)
+  await page.mouse.move(point.x, point.y)
+  return Date.parse(await infoDate(page))
+}
 
 test('滚轮以光标为中心缩放', async ({ page }) => {
   const canvas = await openReady(page)
-  const point = await pointIn(canvas, 0.5)
-  await page.mouse.move(point.x, point.y)
-  const before = Date.parse(await infoDate(page))
+  const spanBefore = (await dateAt(page, canvas, 0.7)) - (await dateAt(page, canvas, 0.3))
+  const before = await dateAt(page, canvas, 0.5)
   for (let i = 0; i < 10; i += 1) await page.mouse.wheel(0, -100)
-  await page.mouse.move(point.x + 1, point.y)
-  await page.mouse.move(point.x, point.y)
-  const drift = Math.abs(Date.parse(await infoDate(page)) - before) / 86_400_000
-  expect(drift).toBeLessThanOrEqual(4)
+  await expect.poll(async () => (await dateAt(page, canvas, 0.7)) - (await dateAt(page, canvas, 0.3))).toBeLessThan(spanBefore * 0.9)
+  expect(Math.abs((await dateAt(page, canvas, 0.5)) - before) / 86_400_000).toBeLessThanOrEqual(4)
+})
+
+test('键盘聚焦图表时有可见边框，鼠标点击时没有', async ({ page }) => {
+  const canvas = await openReady(page)
+  const outline = () => canvas.evaluate((node) => getComputedStyle(node).outlineStyle)
+  await page.getByRole('button', { name: '月', exact: true }).focus()
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('application')).toBeFocused()
+  expect(await outline()).toBe('solid')
+  await page.getByTestId('theme').click()
+  const point = await pointIn(canvas, 0.5)
+  await page.mouse.click(point.x, point.y)
+  expect(await outline()).toBe('none')
 })
 
 test('上下键改变缩放', async ({ page }) => {
@@ -95,8 +114,12 @@ test('拖到最左边时继续加载；失败时保留图表并可重试', async
   await dragRight(8)
   await expect(page.locator('.notice')).toContainText('過去データを読み込めませんでした')
   await expect(page.locator('.cover')).toBeHidden()
+  // 行情同时中断时，两条提示都要显示，重试按钮仍然可用
+  await page.locator('#interrupt').click()
+  await expect(page.locator('.notice')).toContainText('株価の更新が中断しています')
+  await expect(page.locator('.notice')).toContainText('過去データを読み込めませんでした')
   await page.getByRole('button', { name: '再試行' }).click()
-  await expect(page.locator('.notice')).toBeHidden()
+  await expect(page.locator('.notice')).not.toContainText('過去データを読み込めませんでした')
   await dragRight(8)
   await page.mouse.move(from.x + 5, from.y)
   expect(Date.parse(await infoDate(page))).toBeLessThan(Date.parse('2024-06-01'))

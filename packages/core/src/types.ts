@@ -63,7 +63,7 @@ export interface ChartDataAdapter {
   getFloatShares?(code: string, signal: AbortSignal): Promise<readonly FloatShares[]>
 }
 
-export type IssueCode = 'invalid-bar' | 'invalid-symbol' | 'symbol-failed' | 'load-failed' | 'history-failed' | 'optional-data-failed'
+export type IssueCode = 'invalid-bar' | 'invalid-symbol' | 'symbol-failed' | 'load-failed' | 'history-failed' | 'optional-data-failed' | 'invalid-rule-table'
 
 export interface ChartIssue {
   readonly code: IssueCode

@@ -13,7 +13,7 @@ export const STYLES = `
 .root[data-pseudo-fullscreen] { position: fixed; inset: 0; z-index: 2147483647;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 button { min-width: 44px; min-height: 44px; padding: 0 6px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-button:focus-visible, .plot :focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+button:focus-visible, .canvas:has(:focus-visible) { outline: 2px solid var(--text); outline-offset: -2px; }
 .header { display: flex; align-items: center; gap: 10px; padding: 0 0 0 10px; min-height: 44px; }
 .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quote { flex: 1; white-space: nowrap; }
@@ -34,6 +34,7 @@ button:focus-visible, .plot :focus-visible { outline: 2px solid var(--text); out
 [data-direction="down"] { color: var(--down); }
 .cover { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
   background: var(--surface); text-align: center; padding: 16px; }
-.notice { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; min-height: 32px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.notice { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: center; justify-content: space-between; padding: 0 10px; min-height: 32px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.cover .reason { max-width: 100%; max-height: 4.2em; overflow: hidden; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
 .retry { border: 1px solid currentColor; border-radius: 4px; padding: 0 16px; }
 `

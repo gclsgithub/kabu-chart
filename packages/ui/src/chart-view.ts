@@ -8,11 +8,14 @@ import { chartStyles, type Palette } from './theme'
 const CANDLE_PANE = 'candle_pane'
 const LIMIT_GROUP = 'kabu-limits'
 const ZOOM_RATIO = 1.15
-const BAR_SPACE = { min: 0.8, max: 48 }
+/** 下限保证 280px 宽时仍能显示分时全天 */
+const BAR_SPACE = { min: 0.5, max: 48 }
 const DEFAULT_BAR_SPACE = 8
 /** 东证一天的分钟数：上午 150，下午 180 */
 const MINUTES_PER_DAY = 330
 const RIGHT_OFFSET = 12
+/** 判断用户是否改过缩放或位置时允许的误差（像素） */
+const FIT_TOLERANCE = 0.01
 const SUB_PANE_HEIGHT = 84
 /** 副图顶部留给图例的比例，避免文字压住图形 */
 const SUB_PANE_GAP = { top: 0.32, bottom: 0.04 }
@@ -49,6 +52,8 @@ export class ChartView {
   #cursor: { x: number; y: number } | null = null
   #cursorEvents = 0
   #isTimeline = false
+  #fitted: { readonly width: number; readonly barSpace: number } | null = null
+  #lastPriceColor: string | null = null
   #indicatorIds: [string | null, string | null] = [null, null]
   #paneIds: [string, string] = ['kabu_sub_0', 'kabu_sub_1']
 
@@ -64,6 +69,7 @@ export class ChartView {
     this.#chart = chart
     this.#surface = surface
     surface.tabIndex = 0
+    // KLineChart 用内联样式去掉了焦点框，由 .canvas 的样式代替
     this.#listen()
   }
 
@@ -80,14 +86,34 @@ export class ChartView {
   setPeriod(period: PeriodId): void {
     this.clearCursor()
     this.#isTimeline = period === 'timeline'
+    this.#fitted = null
     this.#chart.setPeriod(CHART_PERIODS[period])
   }
 
   /** 首页加载后设置初始缩放：分时显示完整一天，其余使用默认宽度。 */
   fitInitialRange(): void {
-    const width = this.#chart.getSize(CANDLE_PANE, 'main')?.width ?? this.width
-    this.#chart.setBarSpace(this.#isTimeline ? (width - RIGHT_OFFSET) / MINUTES_PER_DAY : DEFAULT_BAR_SPACE)
+    const width = this.#candleWidth
+    const barSpace = this.#isTimeline ? Math.max(BAR_SPACE.min, (width - RIGHT_OFFSET) / MINUTES_PER_DAY) : DEFAULT_BAR_SPACE
+    this.#chart.setBarSpace(barSpace)
     this.#chart.setOffsetRightDistance(RIGHT_OFFSET)
+    this.#fitted = { width, barSpace }
+  }
+
+  /** 宽度改变后重新显示分时全天。用户缩放或拖动过时不改动。 */
+  refitAfterResize(): void {
+    const fitted = this.#fitted
+    if (!this.#isTimeline || !fitted || this.#candleWidth === fitted.width) return
+    const isUntouched =
+      Math.abs(this.#chart.getBarSpace().bar - fitted.barSpace) < FIT_TOLERANCE &&
+      Math.abs(this.#chart.getOffsetRightDistance() - RIGHT_OFFSET) < FIT_TOLERANCE
+    if (isUntouched) this.fitInitialRange()
+  }
+
+  /** 最新价标签与页头报价使用同一颜色，都相对基準値段判断。 */
+  setLastPriceColor(color: string): void {
+    if (color === this.#lastPriceColor) return
+    this.#lastPriceColor = color
+    this.#chart.setStyles({ candle: { priceMark: { last: { upColor: color, downColor: color, noChangeColor: color } } } })
   }
 
   setLabel(label: string): void {
@@ -97,6 +123,7 @@ export class ChartView {
 
   applyStyle(palette: Palette, period: PeriodId): void {
     this.#chart.setStyles(chartStyles(palette, this.#isTimeline))
+    this.#lastPriceColor = null
     this.#chart.removeIndicator({ paneId: CANDLE_PANE })
     if (!this.#isTimeline) {
       this.#chart.createIndicator({ name: 'MA', paneId: CANDLE_PANE, calcParams: [...MA_PERIODS] }, true)
@@ -157,6 +184,8 @@ export class ChartView {
     this.#abort.abort()
     dispose(this.container)
   }
+
+  get #candleWidth(): number { return this.#chart.getSize(CANDLE_PANE, 'main')?.width ?? this.width }
 
   #listen(): void {
     const { signal } = this.#abort

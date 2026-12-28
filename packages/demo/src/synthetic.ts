@@ -7,6 +7,8 @@ const LAST_DAY = Date.parse('2026-12-25T00:00:00+09:00')
 const DAILY_COUNT = 5000
 const INTRADAY_DAYS = 20
 const TOKYO_OFFSET = 9 * 60 * MINUTE
+const MORNING_OPEN = 9 * 60 * MINUTE
+const AFTERNOON_OPEN = (12 * 60 + 30) * MINUTE
 
 /** mulberry32：固定种子的伪随机数 */
 function createRandom(seed: number): () => number {
@@ -69,7 +71,12 @@ const monthStart = (timestamp: number): number => {
   const date = new Date(timestamp + TOKYO_OFFSET)
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1) - TOKYO_OFFSET
 }
-const minutes = (span: number) => (timestamp: number): number => timestamp - (timestamp % (span * MINUTE))
+/** 上午从 9:00、下午从 12:30 开始分段，K 线不跨午休。 */
+const minutes = (span: number) => (timestamp: number): number => {
+  const elapsed = (timestamp + TOKYO_OFFSET) % DAY
+  const open = elapsed < AFTERNOON_OPEN ? MORNING_OPEN : AFTERNOON_OPEN
+  return timestamp - ((elapsed - open) % (span * MINUTE))
+}
 
 export function createSyntheticBars(seed: number, lastClose: number): Record<PeriodId, readonly Bar[]> {
   const daily = walkBack(tradingDays(DAILY_COUNT), lastClose, 0.03, 8000, seed)

@@ -1,8 +1,8 @@
 import {
-  BarFeed, barInfoAt, COLOR_SCHEMES, findSymbolProblem, loadPreferences, nextSubIndicator, PERIODS, savePreferences, SUB_INDICATORS, THEMES,
+  BarFeed, barInfoAt, COLOR_SCHEMES, findFloatSharesProblem, findSymbolProblem, loadPreferences, nextSubIndicator, PERIODS, savePreferences, SUB_INDICATORS, THEMES,
   type Bar, type ChartDataAdapter, type ChartIssue, type FloatShares, type IssueCode, type PeriodId, type Preferences, type SymbolMeta,
 } from '@kabu-chart/core'
-import { priceLimitsFor, selectRuleTable, tokyoDate, type RuleTable } from '@kabu-chart/rules-jp'
+import { findRuleTableProblems, priceLimitsFor, selectRuleTable, tokyoDate, type RuleTable } from '@kabu-chart/rules-jp'
 import { ChartView, type CursorPosition } from './chart-view'
 import { button, element } from './dom'
 import { formatClock, formatPrice, formatRate, formatSigned, isIntraday } from './format'
@@ -12,7 +12,7 @@ import { createKLineLoader } from './kline-loader'
 import { paletteVariables, STYLES } from './styles'
 import { paletteFor, type Palette } from './theme'
 
-type Cover = { readonly key: MessageKey; readonly retry?: () => void } | null
+type Cover = { readonly key: MessageKey; readonly reason?: string; readonly retry?: () => void } | null
 
 const following = <T,>(options: readonly T[], current: T): T =>
   options[(options.indexOf(current) + 1) % options.length] ?? current
@@ -39,6 +39,8 @@ export class KabuChartElement extends HTMLElement {
   #view: ChartView | null = null
   #feed: BarFeed | null = null
   #symbol: SymbolMeta | null = null
+  /** 图表里的 K 线是否属于当前品种和周期。KLineChart 切换时会保留旧 K 线。 */
+  #hasCurrentBars = false
   #floatShares: readonly FloatShares[] = []
   #symbolRequest = new AbortController()
   #lastUpdate: number | null = null
@@ -81,16 +83,36 @@ export class KabuChartElement extends HTMLElement {
 
   /** 已核对的呼値/制限値幅表。不传时只显示适配器提供的涨跌停价格。 */
   set ruleTables(tables: readonly RuleTable[]) {
-    this.#ruleTables = tables
+    this.#ruleTables = tables.filter((table) => {
+      const problems = findRuleTableProblems(table)
+      if (problems.length > 0) this.#emitIssue({ code: 'invalid-rule-table', message: problems.join('；') })
+      return problems.length === 0
+    })
     this.#renderLimits()
   }
 
   connectedCallback(): void {
     this.#preferences = loadPreferences(this.#storage)
+    this.#adoptEarlyProperties()
     this.#render()
     if (this.#adapter) this.#start()
     this.addEventListener('keydown', this.#onEscape)
     document.addEventListener('fullscreenchange', this.#onFullscreenChange)
+  }
+
+  /** 组件注册前赋值会在元素上留下普通属性并遮住 setter，这里取出后重新赋值。 */
+  #adoptEarlyProperties(): void {
+    const early = this as { adapter?: ChartDataAdapter | null; ruleTables?: readonly RuleTable[] }
+    if (Object.hasOwn(this, 'adapter')) {
+      const { adapter } = early
+      delete early.adapter
+      this.#adapter = adapter ?? null
+    }
+    if (Object.hasOwn(this, 'ruleTables')) {
+      const { ruleTables } = early
+      delete early.ruleTables
+      this.ruleTables = ruleTables ?? []
+    }
   }
 
   disconnectedCallback(): void {
@@ -126,7 +148,10 @@ export class KabuChartElement extends HTMLElement {
     const extra = SUB_INDICATORS.find((name) => name === this.getAttribute('extra-indicator'))
     if (extra) view.addFixedIndicator(extra)
     view.setLoader(this.#createLoader(feed))
-    this.#resize = new ResizeObserver(() => requestAnimationFrame(() => this.#placeTitles()))
+    this.#resize = new ResizeObserver(() => requestAnimationFrame(() => {
+      this.#placeTitles()
+      this.#view?.refitAfterResize()
+    }))
     this.#resize.observe(this.#canvas)
     this.#render()
     void this.#loadSymbol()
@@ -139,16 +164,34 @@ export class KabuChartElement extends HTMLElement {
     this.#view?.destroy()
     this.#feed = null
     this.#view = null
+    this.#clearSymbol('')
+    this.#resetStream()
+    this.#setCover(null)
+    for (const title of this.#titles) title.hidden = true
+  }
+
+  /** 清除上一个品种的全部显示，避免与新品种混淆。 */
+  #clearSymbol(name: string): void {
     this.#symbol = null
+    this.#hasCurrentBars = false
+    this.#floatShares = []
+    this.#lastUpdate = null
+    this.#name.textContent = name
+    this.#quote.textContent = ''
+    this.#info.hidden = true
+    this.#view?.clearCursor()
+    this.#renderLimits()
   }
 
   #createLoader(feed: BarFeed) {
-    return createKLineLoader(feed, () => this.#preferences.period, {
+    return createKLineLoader(feed, (ticker) => (ticker === this.#symbol?.code ? this.#preferences.period : null), {
       onLoading: () => {
+        this.#hasCurrentBars = false
         this.#resetStream()
         this.#setCover({ key: 'status.loading' })
       },
       onLoaded: (isEmpty) => {
+        this.#hasCurrentBars = true
         this.#lastUpdate = Date.now()
         this.#view?.fitInitialRange()
         this.#setCover(isEmpty ? { key: 'status.empty' } : null)
@@ -181,6 +224,8 @@ export class KabuChartElement extends HTMLElement {
     this.#symbolRequest = request
     const code = this.getAttribute('symbol')
     const adapter = this.#adapter
+    this.#clearSymbol(code ?? '')
+    this.#resetStream()
     if (!code || !adapter) return this.#setCover({ key: 'status.empty' })
     this.#setCover({ key: 'status.loading' })
     try {
@@ -189,9 +234,7 @@ export class KabuChartElement extends HTMLElement {
       const problem = findSymbolProblem(symbol)
       if (problem) return this.#fail('invalid-symbol', new Error(problem), () => void this.#loadSymbol())
       this.#symbol = symbol
-      this.#floatShares = []
       this.#name.textContent = `${symbol.name} ${symbol.code}`
-      this.#quote.textContent = ''
       this.#view?.setSymbol(symbol)
       void this.#loadFloatShares(adapter, code, request.signal)
     } catch (error) {
@@ -203,6 +246,8 @@ export class KabuChartElement extends HTMLElement {
     try {
       const shares = await adapter.getFloatShares?.(code, signal)
       if (signal.aborted || !shares) return
+      const problem = findFloatSharesProblem(shares)
+      if (problem) throw new Error(problem)
       this.#floatShares = shares
       this.#view?.refreshCursor()
     } catch (error) {
@@ -233,6 +278,8 @@ export class KabuChartElement extends HTMLElement {
   }
 
   #onBar(bar: Bar): void {
+    // KLineChart 会忽略早于最后一根的推送，报价也要一致
+    if (bar.timestamp < (this.#view?.bars.at(-1)?.timestamp ?? 0)) return
     this.#lastUpdate = Date.now()
     if (this.#cover?.key === 'status.empty') this.#setCover(null)
     this.#renderQuote(bar)
@@ -250,8 +297,9 @@ export class KabuChartElement extends HTMLElement {
   }
 
   #fail(code: IssueCode, error: unknown, retry: () => void): void {
-    this.#emitIssue(this.#issue(code, error))
-    this.#setCover({ key: 'status.loadFailed', retry })
+    const issue = this.#issue(code, error)
+    this.#emitIssue(issue)
+    this.#setCover({ key: 'status.loadFailed', reason: issue.message, retry })
   }
 
   #emitIssue(issue: ChartIssue): void {
@@ -291,7 +339,7 @@ export class KabuChartElement extends HTMLElement {
   #renderInfo(cursor: CursorPosition | null): void {
     const view = this.#view
     const symbol = this.#symbol
-    if (!view || !symbol || !cursor) {
+    if (!view || !symbol || !cursor || !this.#hasCurrentBars) {
       this.#info.hidden = true
       return
     }
@@ -304,9 +352,11 @@ export class KabuChartElement extends HTMLElement {
   #renderQuote(bar?: Bar): void {
     const symbol = this.#symbol
     const close = (bar ?? this.#view?.bars.at(-1))?.close
-    if (!symbol || close === undefined) return
+    if (!symbol || !this.#hasCurrentBars || close === undefined) return
     const change = close - symbol.basePrice
-    this.#quote.dataset.direction = directionOf(change)
+    const direction = directionOf(change)
+    this.#quote.dataset.direction = direction
+    this.#view?.setLastPriceColor(this.#palette[direction])
     this.#quote.textContent =
       `${formatPrice(close, symbol.pricePrecision)} ${formatSigned(change, symbol.pricePrecision)} (${formatRate(change / symbol.basePrice, true)})`
   }
@@ -325,26 +375,26 @@ export class KabuChartElement extends HTMLElement {
     const messages = this.#messages
     const retry = this.#retryHistory
     this.#notice.hidden = !this.#isInterrupted && !retry
-    if (this.#isInterrupted) {
-      const time = this.#lastUpdate === null ? '' : formatClock(this.#lastUpdate)
-      this.#notice.replaceChildren(`${messages['status.interrupted']} ${time}`)
-    } else if (retry) {
-      this.#notice.replaceChildren(messages['status.historyFailed'], button({ class: 'retry' }, messages['action.retry'], () => {
+    const time = this.#lastUpdate === null ? '' : formatClock(this.#lastUpdate)
+    this.#notice.replaceChildren(
+      ...(this.#isInterrupted ? [element('span', {}, `${messages['status.interrupted']} ${time}`)] : []),
+      ...(retry ? [element('span', {}, messages['status.historyFailed']), button({ class: 'retry' }, messages['action.retry'], () => {
         this.#retryHistory = null
         this.#renderNotice()
         retry()
-      }))
-    }
+      })] : []),
+    )
   }
 
   #setCover(cover: Cover): void {
     this.#cover = cover
     this.#coverBox.hidden = cover === null
     if (!cover) return
-    const { retry } = cover
+    const { reason, retry } = cover
     const messages = this.#messages
     this.#coverBox.replaceChildren(
       messages[cover.key],
+      ...(reason ? [element('div', { class: 'reason' }, reason)] : []),
       ...(retry ? [button({ class: 'retry' }, messages['action.retry'], retry)] : []),
     )
   }
@@ -358,8 +408,13 @@ export class KabuChartElement extends HTMLElement {
 
   // ---- 全屏 ----
 
+  /** 组件位于其他 shadow root 内时，document.fullscreenElement 指向外层宿主，所以要问所在的根节点。 */
+  get #isNativeFullscreen(): boolean {
+    return (this.getRootNode() as Document | ShadowRoot).fullscreenElement === this
+  }
+
   get #isFullscreen(): boolean {
-    return document.fullscreenElement === this || this.#root.hasAttribute('data-pseudo-fullscreen')
+    return this.#isNativeFullscreen || this.#root.hasAttribute('data-pseudo-fullscreen')
   }
 
   readonly #onFullscreenChange = (): void => this.#renderFullscreen()
@@ -371,7 +426,7 @@ export class KabuChartElement extends HTMLElement {
   }
 
   async #toggleFullscreen(): Promise<void> {
-    if (document.fullscreenElement === this) return document.exitFullscreen()
+    if (this.#isNativeFullscreen) return document.exitFullscreen()
     if (this.#isFullscreen) return this.#setPseudoFullscreen(false)
     try {
       await this.requestFullscreen()

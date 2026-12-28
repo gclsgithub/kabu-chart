@@ -17,12 +17,16 @@ const toChartBars = (page: BarPage): KLineData[] => page.bars.map((bar) => ({ ..
  * 把 BarFeed 接到 KLineChart。
  * KLineChart 的 'forward' 指更早的数据。加载失败时不能调用 callback，
  * 否则它会认为没有更多历史；保留 params，重试成功后再回调。
+ * periodFor 在 ticker 不是当前品种时返回 null，此时不加载：KLineChart 切换周期会重新请求旧品种。
  */
-export function createKLineLoader(feed: BarFeed, currentPeriod: () => PeriodId, events: LoaderEvents): DataLoader {
+export function createKLineLoader(feed: BarFeed, periodFor: (ticker: string) => PeriodId | null, events: LoaderEvents): DataLoader {
   const loadFirst = async (params: DataLoaderGetBarsParams): Promise<void> => {
+    const { ticker } = params.symbol
+    const period = periodFor(ticker)
+    if (!period) return
     events.onLoading()
     try {
-      const page = await feed.open(params.symbol.ticker, currentPeriod())
+      const page = await feed.open(ticker, period)
       if (!page) return
       params.callback(toChartBars(page), { forward: page.hasMore, backward: false })
       events.onLoaded(page.bars.length === 0)

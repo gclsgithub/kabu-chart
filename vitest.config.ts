@@ -12,7 +12,6 @@ export default defineConfig({
         '**/types.ts',
         'packages/ui/src/chart-view.ts',
         'packages/ui/src/chart-extensions.ts',
-        'packages/ui/src/kabu-chart-element.ts',
         'packages/ui/src/styles.ts',
       ],
       thresholds: { lines: 80, functions: 80, branches: 80, statements: 80 },

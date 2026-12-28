@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { findSymbolProblem, validateBars, type Bar, type SymbolMeta } from '../src'
+import { findFloatSharesProblem, findSymbolProblem, validateBars, type Bar, type SymbolMeta } from '../src'
 import { makeBar, SYMBOL } from './helpers'
 
 describe('validateBars', () => {
@@ -37,6 +37,7 @@ describe('findSymbolProblem', () => {
     ['缺少代码或名称', { name: '' }],
     ['呼値类别无效', { tickClass: 'x' as never }],
     ['价格小数位无效', { pricePrecision: -1 }],
+    ['价格小数位无效', { pricePrecision: 101 }],
     ['基準値段无效', { basePrice: 0 }],
     ['没有声明是否已复权', { adjusted: undefined as never }],
     ['涨跌停价格无效', { priceLimits: { upper: 1, lower: 2 } }],
@@ -46,5 +47,21 @@ describe('findSymbolProblem', () => {
 
   test('拒绝空值', () => {
     expect(findSymbolProblem(null as never)).toBe('品种信息不是对象')
+  })
+})
+
+describe('findFloatSharesProblem', () => {
+  test('有效或空的历史返回 null', () => {
+    expect(findFloatSharesProblem([])).toBeNull()
+    expect(findFloatSharesProblem([{ effectiveFrom: '2026-01-01', shares: 100 }])).toBeNull()
+  })
+
+  test.each([
+    ['流通股数不是数组', {}],
+    ['第 1 条流通股数无效', [null]],
+    ['第 1 条流通股数无效', [{ effectiveFrom: '2026/1/1', shares: 100 }]],
+    ['第 1 条流通股数无效', [{ effectiveFrom: '2026-01-01', shares: 0 }]],
+  ])('%s: %j', (problem, input) => {
+    expect(findFloatSharesProblem(input as never)).toBe(problem)
   })
 })

@@ -9,6 +9,8 @@ const TOKYO_OFFSET = 9 * 60 * MINUTE
 const at = (hour: number, minute: number): number => hour * 60 + minute
 const MORNING_OPEN = at(9, 0)
 const MORNING_CLOSE = at(11, 30)
+/** 用正午判断午休，兼容 11:30 收盘 K 线和按整点切分的 60 分钟线 */
+const NOON = at(12, 0)
 const AFTERNOON_OPEN = at(12, 30)
 const PRE_CLOSING = at(15, 25)
 const AFTERNOON_CLOSE = at(15, 30)
@@ -35,6 +37,6 @@ export function sessionPhaseAt(timestamp: number): SessionPhase {
 /** 相邻两根分钟 K 线之间是否跨越午休或交易日。 */
 export function sessionBoundary(previous: number, next: number): SessionBoundary {
   if (tokyoDay(previous) !== tokyoDay(next)) return 'day'
-  const crossesLunch = tokyoMinute(previous) < AFTERNOON_OPEN && tokyoMinute(next) >= AFTERNOON_OPEN
+  const crossesLunch = tokyoMinute(previous) < NOON && tokyoMinute(next) >= NOON
   return crossesLunch ? 'lunch' : 'none'
 }

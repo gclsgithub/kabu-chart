@@ -25,6 +25,9 @@ test('东京日期不受 UTC 跨日影响', () => {
 test('识别午休和跨日边界', () => {
   expect(sessionBoundary(tokyo('2026-12-25T11:29'), tokyo('2026-12-25T12:30'))).toBe('lunch')
   expect(sessionBoundary(tokyo('2026-12-25T11:00'), tokyo('2026-12-25T12:30'))).toBe('lunch')
+  expect(sessionBoundary(tokyo('2026-12-25T11:30'), tokyo('2026-12-25T12:30'))).toBe('lunch')
+  expect(sessionBoundary(tokyo('2026-12-25T11:00'), tokyo('2026-12-25T12:00'))).toBe('lunch')
+  expect(sessionBoundary(tokyo('2026-12-25T12:00'), tokyo('2026-12-25T13:00'))).toBe('none')
   expect(sessionBoundary(tokyo('2026-12-25T15:29'), tokyo('2026-12-28T09:00'))).toBe('day')
   expect(sessionBoundary(tokyo('2026-12-25T09:00'), tokyo('2026-12-25T09:01'))).toBe('none')
 })
