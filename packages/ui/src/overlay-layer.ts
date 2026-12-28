@@ -26,6 +26,7 @@ export class OverlayLayer {
   /** 键盘已选的点 */
   #picked: readonly DrawingPoint[] = []
   #groups: readonly TradeGroup[] = []
+  #selectedId: string | null = null
   /** 程序自己增删图层时不触发用户事件 */
   #isSilent = false
 
@@ -55,8 +56,10 @@ export class OverlayLayer {
     if (picked.length < (tool ? DRAWING_POINT_COUNTS[tool] : RANGE_POINT_COUNT)) return
     this.cancel()
     if (tool) {
-      this.#addDrawing(tool, picked.map((item) => ({ ...item })))
+      const id = this.#addDrawing(tool, picked.map((item) => ({ ...item })))
       this.#emitDrawings()
+      // 键盘无法点选，画完直接选中，方便马上删除
+      if (id) this.#select(id)
       return
     }
     this.#addRange(color, picked.map((item) => ({ ...item })))
@@ -131,22 +134,51 @@ export class OverlayLayer {
     if (nearest) this.events.onTrade(nearest.group)
   }
 
-  #addDrawing(tool: DrawingTool, points: Partial<Point>[] = []): void {
-    this.chart.createOverlay({
+  #addDrawing(tool: DrawingTool, points: Partial<Point>[] = []): string | null {
+    const id = this.chart.createOverlay({
       name: tool, groupId: DRAWING_GROUP, points, needDefaultXAxisFigure: false,
       // KLineChart 默认右键直接删除，容易误删
       onRightClick: (event) => event.preventDefault?.(),
       onDrawEnd: () => { this.#finish(); this.#emitDrawings() },
+      onDrawing: ({ overlay }) => this.#keepWithinBars(overlay.points, false),
+      onPressedMoving: ({ overlay, figure }) => this.#keepWithinBars(overlay.points, figure?.type !== 'circle'),
       onPressedMoveEnd: () => this.#emitDrawings(),
-      // 画第一个点时 KLineChart 也会触发选中，此时还不能删除
-      onSelected: ({ overlay }) => { if (this.#pending === null) this.events.onSelect(overlay.id) },
-      onDeselected: () => this.events.onSelect(null),
+      // 不用 onSelected：KLineChart 只在换了图形时才触发，关闭面板后再点同一条线没有反应
+      onClick: ({ overlay }) => { if (this.#pending === null) this.#select(overlay.id) },
+      // 点另一条线时，旧线的取消选中发生在新线的点击之后
+      onDeselected: ({ overlay }) => { if (overlay.id === this.#selectedId) this.#select(null) },
       onRemoved: ({ overlay }) => {
         if (this.#isSilent) return
-        this.events.onSelect(null)
+        this.#select(null)
         this.#emitDrawings(overlay.id)
       },
     })
+    return typeof id === 'string' ? id : null
+  }
+
+  #select(id: string | null): void {
+    this.#selectedId = id
+    this.events.onSelect(id)
+  }
+
+  /**
+   * 最后一根之后的位置按自然时间推算，新 K 线到来后线会变形，所以端点最多到最后一根。
+   * 拖动单个端点时只收回该点；拖动整条线时整体退回，保持形状。
+   */
+  #keepWithinBars(points: Partial<Point>[], isWholeMove: boolean): void {
+    const bars = this.chart.getDataList()
+    const last = bars.length - 1
+    const excess = Math.max(...points.map(({ dataIndex = 0 }) => dataIndex)) - last
+    if (last < 0 || excess <= 0) return
+    // KLineChart 在回调之后直接使用这个对象绘制，只能原地修改
+    for (const point of points) {
+      const { dataIndex = 0 } = point
+      const index = isWholeMove ? dataIndex - excess : Math.min(dataIndex, last)
+      const bar = bars[index]
+      if (index === dataIndex || !bar) continue
+      point.dataIndex = index
+      point.timestamp = bar.timestamp
+    }
   }
 
   #addRange(color: string, points: Partial<Point>[] = []): void {
@@ -159,8 +191,12 @@ export class OverlayLayer {
     this.chart.createOverlay({
       name: RANGE_OVERLAY, groupId: RANGE_GROUP, points, extendData: { color },
       onRightClick: (event) => event.preventDefault?.(),
+      onDrawing: ({ overlay }) => this.#keepWithinBars(overlay.points, false),
       onDrawEnd: (event) => { this.#finish(); emit(event) },
-      onPressedMoving: emit,
+      onPressedMoving: (event) => {
+        this.#keepWithinBars(event.overlay.points, event.figure?.type === 'rect')
+        emit(event)
+      },
       onRemoved: () => { if (!this.#isSilent) { this.#finish(); this.events.onRange(null) } },
     })
   }

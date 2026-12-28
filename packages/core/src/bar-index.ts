@@ -6,9 +6,15 @@ const DAY = 24 * 60 * MINUTE
 const INTRADAY_SPANS: Partial<Record<PeriodId, number>> = {
   timeline: MINUTE, '1m': MINUTE, '5m': 5 * MINUTE, '15m': 15 * MINUTE, '60m': 60 * MINUTE,
 }
-/** 前场和后场的收盘成交落在时段结束的那一分钟，归入最后一根 K 线 */
-const CLOSING_TIMES = ['11:30', '15:30']
+/** 东证从这一天起把收盘从 15:00 延到 15:30 */
+const EXTENDED_SESSION_FROM = '2024-11-05'
 const clock = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit' })
+
+/** 前场和后场的收盘成交落在时段结束的那一分钟，归入最后一根 K 线 */
+function isClosingMinute(timestamp: number): boolean {
+  const afternoonClose = tokyoDate(timestamp) < EXTENDED_SESSION_FROM ? '15:00' : '15:30'
+  return ['11:30', afternoonClose].includes(clock.format(timestamp))
+}
 
 /** 开始时刻不晚于 timestamp 的最后一根 K 线；没有时返回 -1。 */
 export function lastIndexAtOrBefore(bars: readonly Bar[], timestamp: number): number {
@@ -26,11 +32,17 @@ function covers(start: number, timestamp: number, period: PeriodId): boolean {
   const span = INTRADAY_SPANS[period]
   if (span !== undefined) {
     const elapsed = timestamp - start
-    return elapsed < span || (elapsed < span + MINUTE && CLOSING_TIMES.includes(clock.format(timestamp)))
+    return elapsed < span || (elapsed < span + MINUTE && isClosingMinute(timestamp))
   }
   if (period === '1w') return timestamp - start < 7 * DAY
   const length = period === '1M' ? 7 : 10
   return tokyoDate(start).slice(0, length) === tokyoDate(timestamp).slice(0, length)
+}
+
+/** 一根 K 线覆盖的最后一个日期（YYYY-MM-DD）。月线返回当月 31 日，只用于比较大小。 */
+export function lastDateOf(start: number, period: PeriodId): string {
+  if (period === '1w') return tokyoDate(start + 6 * DAY)
+  return period === '1M' ? `${tokyoDate(start).slice(0, 7)}-31` : tokyoDate(start)
 }
 
 /** 包含该时刻的 K 线序号。该时刻没有 K 线（停牌、休市、尚未加载）时返回 null，不归到邻近的 K 线。 */

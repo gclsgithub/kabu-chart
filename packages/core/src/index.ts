@@ -1,7 +1,7 @@
 export * from './types'
 export * from './preferences'
 export { BarFeed, PAGE_SIZE } from './bar-feed'
-export { barIndexAt, lastIndexAtOrBefore } from './bar-index'
+export { barIndexAt, lastDateOf, lastIndexAtOrBefore } from './bar-index'
 export { barInfoAt, MA_PERIODS, type BarInfo } from './bar-info'
 export { findFloatSharesProblem, findSymbolProblem, validateBars, type ValidatedBars } from './validate'
 export * from './drawings'

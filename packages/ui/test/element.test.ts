@@ -178,14 +178,16 @@ const tradeOf = (id: string, code: string, timestamp: number): Trade => ({ id, c
 const cursorRows = (chart: KabuChartElement) => [...part(chart, '.info').querySelectorAll('dt')].map((node) => node.textContent)
 
 test('只显示当前品种的成交，找不到 K 线的成交只上报一次', async () => {
-  const chart = await mount(createAdapter())
+  // 中间缺一天，模拟停牌
+  const adapter = createAdapter({ getBars: async ({ code }) => ({ bars: barsOf(code).map((bar, i) => ({ ...bar, timestamp: START + i * 2 * DAY })), hasMore: false }) })
+  const chart = await mount(adapter)
   chart.setAttribute('locale', 'zh')
-  chart.trades = [tradeOf('own', 'A', START + DAY + 1), tradeOf('other', 'B', START + DAY + 1), tradeOf('late', 'A', START + 9 * DAY)]
+  chart.trades = [tradeOf('own', 'A', START + 2 * DAY + 1), tradeOf('other', 'B', START + 2 * DAY + 1), tradeOf('halted', 'A', START + DAY)]
   clickPeriod(chart, '1w')
   await settle()
   clickPeriod(chart, '1d')
   await settle()
-  expect(issues.filter(({ code }) => code === 'unmatched-trade').map(({ message }) => message)).toEqual(['成交 late 的时刻没有 K 线'])
+  expect(issues.filter(({ code }) => code === 'unmatched-trade').map(({ message }) => message)).toEqual(['成交 halted 的时刻没有 K 线'])
   pressLeft(chart)
   expect(cursorRows(chart).filter((label) => label === '买')).toHaveLength(1)
   chart.setAttribute('symbol', 'B')

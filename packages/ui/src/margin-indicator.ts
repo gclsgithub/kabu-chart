@@ -1,5 +1,4 @@
-import { barIndexAt, marginAt, marginRatio, marginTimestamp, type Bar, type MarginBalance, type PeriodId } from '@kabu-chart/core'
-import { tokyoDate } from '@kabu-chart/rules-jp'
+import { barIndexAt, lastDateOf, marginAt, marginRatio, marginTimestamp, type Bar, type MarginBalance, type PeriodId } from '@kabu-chart/core'
 import { registerIndicator, type IndicatorDrawParams, type KLineData } from 'klinecharts'
 import { formatCompact } from './format'
 import { guardCalc, guardDraw, hasFailed, type IndicatorErrorSink } from './guard'
@@ -30,9 +29,9 @@ export function marginPoints(bars: readonly Bar[], history: readonly MarginBalan
   })
 }
 
-export function marginLegends(history: readonly MarginBalance[], bar: KLineData | undefined, { labels, colors }: MarginExtend) {
+export function marginLegends(history: readonly MarginBalance[], bar: KLineData | undefined, { labels, colors, period }: MarginExtend) {
   const legend = (title: string, value: string, color: string) => ({ title: { text: title, color }, value: { text: value, color } })
-  const latest = bar ? marginAt(history, tokyoDate(bar.timestamp)) : null
+  const latest = bar ? marginAt(history, lastDateOf(bar.timestamp, period)) : null
   if (!latest) return [legend(labels.empty, '', colors.text)]
   const ratio = marginRatio(latest)
   return [

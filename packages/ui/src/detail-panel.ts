@@ -51,16 +51,32 @@ function titleOf(detail: Detail, { messages, precision }: DetailContext): string
   }
 }
 
+/** 行情推送时只更新数值，保留按钮和键盘焦点，也不让读屏软件反复朗读。 */
+function updateValues(panel: HTMLElement, rows: ReturnType<typeof rowsOf>): void {
+  panel.querySelector('dl')?.setAttribute('aria-live', 'off')
+  panel.querySelectorAll('dd').forEach((node, index) => {
+    const [, value = '', direction] = rows[index] ?? []
+    if (node.textContent !== value) node.textContent = value
+    if (direction) node.dataset.direction = direction
+  })
+}
+
 /** 区间统计、成交明细、画线操作共用的面板，同时只显示一种。 */
 export function renderDetailPanel(panel: HTMLElement, detail: Detail | null, context: DetailContext): void {
   panel.hidden = detail === null
-  if (!detail) return
+  if (!detail) {
+    delete panel.dataset.layout
+    return
+  }
   const { messages, onClose, onDelete } = context
   const rows = rowsOf(detail, context)
-  panel.dataset.kind = detail.kind
+  const title = titleOf(detail, context)
+  const layout = JSON.stringify([detail.kind, detail.kind === 'drawing' ? detail.id : null, title, rows.map(([label]) => label)])
+  if (panel.dataset.layout === layout) return updateValues(panel, rows)
+  panel.dataset.layout = layout
   panel.replaceChildren(
     element('div', { class: 'detail-head' },
-      element('strong', {}, titleOf(detail, context)),
+      element('strong', {}, title),
       ...(detail.kind === 'drawing' ? [button({ class: 'retry' }, messages['action.delete'], () => onDelete(detail.id))] : []),
       button({ 'aria-label': messages['action.close'] }, '✕', onClose)),
     ...(rows.length > 0 ? [element('dl', {}, ...rows.flatMap(([label, value, direction]) => [

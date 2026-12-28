@@ -20,8 +20,8 @@ const PARAM_KEYS = ['param.tenkan', 'param.kijun', 'param.senkou'] as const
 /** 工具菜单。只负责显示和转发操作，不保存状态。 */
 export class ToolsMenu {
   readonly node = element('div', { class: 'menu', 'data-testid': 'menu', role: 'group', hidden: '' })
-  readonly #params = PARAM_KEYS.map(() =>
-    element('input', { type: 'number', min: '1', max: String(MAX_ICHIMOKU_PERIOD), step: '1', inputmode: 'numeric' }))
+  readonly #params = PARAM_KEYS.map((key) =>
+    element('input', { 'data-key': key, type: 'number', min: '1', max: String(MAX_ICHIMOKU_PERIOD), step: '1', inputmode: 'numeric' }))
   #isConfirmingClear = false
 
   constructor(private readonly events: ToolsMenuEvents) {
@@ -38,9 +38,10 @@ export class ToolsMenu {
       input.removeAttribute('aria-invalid')
     })
     const clear = action(this.#isConfirmingClear ? 'action.confirmClear' : 'action.clearDrawings', () => {
-      if (this.#isConfirmingClear) this.events.onClearDrawings()
-      this.#isConfirmingClear = !this.#isConfirmingClear
-      this.render(messages, { mainIndicator, ichimokuParams }, hasDrawings)
+      const isConfirmed = this.#isConfirmingClear
+      this.#isConfirmingClear = !isConfirmed
+      if (isConfirmed) this.events.onClearDrawings()
+      else this.render(messages, { mainIndicator, ichimokuParams }, hasDrawings)
     }, { 'data-key': 'clear' })
     clear.disabled = !hasDrawings
     this.node.replaceChildren(

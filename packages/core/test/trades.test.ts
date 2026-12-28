@@ -15,6 +15,8 @@ describe('barIndexAt', () => {
     ['1m', ['2026-12-25T15:29'], '2026-12-25T15:30:00', 0],
     ['1m', ['2026-12-25T11:29', '2026-12-25T12:30'], '2026-12-25T11:30:01', 0],
     ['1m', ['2026-12-25T10:00'], '2026-12-25T10:01:00', null],
+    ['1m', ['2024-11-01T14:59'], '2024-11-01T15:00:00', 0],
+    ['1m', ['2024-11-05T14:59'], '2024-11-05T15:00:00', null],
     ['60m', ['2026-12-25T14:30'], '2026-12-25T15:30:00', 0],
     ['1d', ['2026-12-24T00:00', '2026-12-25T00:00'], '2026-12-24T15:30:00', 0],
     ['1d', ['2026-12-23T00:00', '2026-12-25T00:00'], '2026-12-24T10:00:00', null],
@@ -40,11 +42,12 @@ test('同一根同方向合并，按数量加权平均', () => {
   expect(groups[0]?.trades.map(({ id }) => id)).toEqual(['1', '2'])
 })
 
-test('区分没有 K 线的成交和尚未加载的历史', () => {
+test('区分没有 K 线的成交、尚未加载的历史和尚未推送的新 K 线', () => {
   const bars = barsAt('2026-12-23T00:00', '2026-12-25T00:00')
   const halted = trade({ id: 'halted', timestamp: at('2026-12-24T10:00:00') })
   const older = trade({ id: 'older', timestamp: at('2026-01-05T10:00:00') })
-  expect(groupTrades([halted, older], bars, '1d').unmatched).toEqual([halted])
+  const awaited = trade({ id: 'awaited', timestamp: at('2026-12-28T10:00:00') })
+  expect(groupTrades([halted, older, awaited], bars, '1d').unmatched).toEqual([halted])
 })
 
 test('逐笔说明无效成交', () => {

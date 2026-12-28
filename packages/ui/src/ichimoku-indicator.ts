@@ -1,6 +1,6 @@
 import { ichimoku, type Bar, type IchimokuParams, type IchimokuPoint } from '@kabu-chart/core'
 import { registerIndicator, type IndicatorDrawParams } from 'klinecharts'
-import { guardCalc, guardDraw, type IndicatorErrorSink } from './guard'
+import { guardCalc, guardDraw, hasFailed, type IndicatorErrorSink } from './guard'
 
 export const ICHIMOKU = 'KABU_ICHIMOKU'
 const CLOUD_ALPHA = 0.14
@@ -9,6 +9,7 @@ type Line = (typeof LINES)[number]
 
 export interface IchimokuExtend extends IndicatorErrorSink {
   readonly labels: Readonly<Record<Line, string>>
+  readonly failedLabel: string
   readonly cloud: { readonly rising: string; readonly falling: string }
 }
 
@@ -62,7 +63,8 @@ export function registerIchimoku(): void {
     calc: guardCalc((bars, { calcParams }) => ichimoku(bars as Bar[], calcParams as unknown as IchimokuParams)),
     draw: guardDraw(drawCloud),
     createTooltipDataSource: ({ indicator, crosshair, chart }) => {
-      const { labels } = indicator.extendData as IchimokuExtend
+      const { labels, failedLabel } = indicator.extendData as IchimokuExtend
+      if (hasFailed(indicator)) return { name: '', calcParamsText: '', features: [], legends: [{ title: failedLabel, value: '' }] }
       const point = indicator.result[crosshair.dataIndex ?? chart.getDataList().length - 1]
       return {
         name: '', calcParamsText: '', features: [],

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { Bar, MarginBalance } from '@kabu-chart/core'
+import type { Bar, MarginBalance, PeriodId } from '@kabu-chart/core'
 import type { KLineData } from 'klinecharts'
 import { expect, test, vi } from 'vitest'
 import { guardCalc, guardDraw, hasFailed } from '../src/guard'
@@ -17,7 +17,7 @@ const extend: MarginExtend = {
   labels: { long: '买残', short: '卖残', ratio: '倍率', date: '申込日', empty: '无数据', failed: '无法显示' },
   colors: { long: 'red', short: 'blue', text: 'gray' },
 }
-const texts = (bar: Bar) => marginLegends(history, bar as Bar & KLineData, extend).map(({ title, value }) => title.text + value.text)
+const texts = (bar: Bar, period: PeriodId = '1d') => marginLegends(history, bar as Bar & KLineData, { ...extend, period }).map(({ title, value }) => title.text + value.text)
 
 test('计算出错时清空、上报，恢复后重新显示', () => {
   const onError = vi.fn()
@@ -67,4 +67,10 @@ test('云在两线交叉处分开', () => {
 
 test('缺失信用残的文字三种语言都有', () => {
   expect(Object.values(MESSAGES).every((messages) => messages['status.empty'] && messages['indicator.failed'])).toBe(true)
+})
+
+test('周线和月线的图例与柱使用同一次数据', () => {
+  expect(texts(barOn('2026-12-14'), '1w')).toContain('申込日 2026-12-18')
+  expect(texts(barOn('2026-12-07'), '1w')).toContain('申込日 2026-12-11')
+  expect(texts(barOn('2026-12-01'), '1M')).toContain('申込日 2026-12-18')
 })

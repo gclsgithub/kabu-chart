@@ -156,7 +156,9 @@ export class ChartView {
     this.#lastPriceColor = null
     this.#chart.removeIndicator({ paneId: CANDLE_PANE })
     if (!this.#isTimeline) this.#createMainIndicator(appearance)
-    if (isMainChanged && !this.#isTimeline) this.#chart.setOffsetRightDistance(this.#rightOffset(this.#chart.getBarSpace().bar))
+    // 查看历史时右侧没有空白，此时改留白会跳回最新
+    const isAtLatest = this.#chart.getOffsetRightDistance() > 0
+    if (isMainChanged && isAtLatest && !this.#isTimeline) this.#chart.setOffsetRightDistance(this.#rightOffset(this.#chart.getBarSpace().bar))
     if (isIntraday(period)) {
       this.#chart.createIndicator({ name: SESSION_DIVIDER, paneId: CANDLE_PANE, extendData: { color: palette.muted } }, true)
     }
@@ -174,6 +176,7 @@ export class ChartView {
         tenkan: messages['ichimoku.tenkan'], kijun: messages['ichimoku.kijun'],
         senkouA: messages['ichimoku.senkouA'], senkouB: messages['ichimoku.senkouB'], chikou: messages['ichimoku.chikou'],
       },
+      failedLabel: messages['indicator.failed'],
       cloud: { rising: palette.up, falling: palette.down },
       onError: (error) => this.events.onIndicatorError(mainIndicator, error),
     }

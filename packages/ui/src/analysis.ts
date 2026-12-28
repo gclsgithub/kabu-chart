@@ -53,11 +53,11 @@ export class Analysis {
     },
     onSelect: (id) => {
       if (id) this.#showDetail({ kind: 'drawing', id })
-      else if (this.#detail?.kind === 'drawing') this.#showDetail(null)
+      else if (this.#detail?.kind === 'drawing') this.#dismiss()
     },
     onRange: (range) => {
       this.#range = range
-      if (range) this.#renderRange()
+      if (range) this.#showRange()
       else this.#showDetail(null)
     },
     onTrade: (group) => this.#showDetail({ kind: 'trades', group }),
@@ -71,7 +71,7 @@ export class Analysis {
       onDraw: (tool: DrawingTool) => this.#start({ kind: 'hint', key: 'hint.draw' }, (overlays) => overlays.startDrawing(tool)),
       onClearDrawings: () => {
         host.context().overlays?.setDrawings([])
-        if (this.#detail?.kind === 'drawing') this.#showDetail(null)
+        if (this.#detail?.kind === 'drawing') this.#dismiss()
         this.#saveDrawings([])
       },
       onColor: host.toggleColor,
@@ -150,7 +150,7 @@ export class Analysis {
 
   /** 返回 true 表示按键已处理。 */
   handleKey(key: string): boolean {
-    if ((key === 'Delete' || key === 'Backspace') && this.#detail?.kind === 'drawing' && !this.#isTyping()) {
+    if ((key === 'Delete' || key === 'Backspace') && this.#detail?.kind === 'drawing' && !(this.#activeElement instanceof HTMLInputElement)) {
       this.host.context().overlays?.removeDrawing(this.#detail.id)
       return true
     }
@@ -165,9 +165,7 @@ export class Analysis {
     return true
   }
 
-  #isTyping(): boolean {
-    return (this.menuNode.getRootNode() as Document | ShadowRoot).activeElement instanceof HTMLInputElement
-  }
+  get #activeElement(): Element | null { return (this.menuNode.getRootNode() as Document | ShadowRoot).activeElement }
 
   #start(hint: Detail, begin: (overlays: OverlayLayer) => void): void {
     const { overlays, bars } = this.host.context()
@@ -180,8 +178,17 @@ export class Analysis {
   }
 
   #closeDetail(): void {
+    const isFocusInside = this.detailBox.contains(this.#activeElement)
     if (this.#detail?.kind === 'range' || this.#detail?.kind === 'hint') this.cancel()
-    else this.#showDetail(null)
+    else this.#dismiss()
+    // 面板关闭后按钮消失，把焦点还给图表，方向键和 Esc 才能继续使用
+    if (isFocusInside) this.host.focusChart()
+  }
+
+  /** 关闭明细。区间还在图上时回到区间统计。 */
+  #dismiss(): void {
+    this.#showDetail(null)
+    this.#showRange()
   }
 
   #saveDrawings(drawings: readonly Drawing[]): void {
@@ -202,11 +209,19 @@ export class Analysis {
     renderDetailPanel(this.detailBox, detail, {
       messages, period: preferences.period, precision: symbol?.pricePrecision ?? 0,
       onClose: () => this.#closeDetail(),
-      onDelete: (id) => this.host.context().overlays?.removeDrawing(id),
+      onDelete: (id) => {
+        this.host.context().overlays?.removeDrawing(id)
+        this.host.focusChart()
+      },
     })
   }
 
+  /** 数据变化时刷新区间统计；正在看其他面板时不打断。 */
   #renderRange(): void {
+    if (this.#detail?.kind === 'range') this.#showRange()
+  }
+
+  #showRange(): void {
     const { bars } = this.host.context()
     if (!this.#range || bars.length === 0) return
     const { start, end } = this.#range

@@ -59,7 +59,11 @@ export function groupTrades(
       averagePrice: sorted.reduce((sum, trade) => sum + trade.price * trade.quantity, 0) / quantity,
     }
   })
-  // 早于第一根的成交可能属于尚未加载的历史，不算找不到
+  // 早于第一根的可能属于尚未加载的历史，晚于最后一根的可能在等新 K 线，都不算找不到
   const first = bars[0]?.timestamp ?? Infinity
-  return { groups, unmatched: located.filter(({ trade, index }) => index === null && trade.timestamp >= first).map(({ trade }) => trade) }
+  const last = bars.at(-1)?.timestamp ?? -Infinity
+  const unmatched = located
+    .filter(({ trade, index }) => index === null && trade.timestamp >= first && trade.timestamp <= last)
+    .map(({ trade }) => trade)
+  return { groups, unmatched }
 }

@@ -23,6 +23,7 @@ function setup(visibleBars: readonly Bar[] = bars) {
   const values = new Map<string, string>()
   const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) } }
   const issues: ChartIssue[] = []
+  const focusChart = vi.fn()
   const state = { bars: visibleBars, preferences: DEFAULT_PREFERENCES }
   const analysis = new Analysis({
     context: () => ({
@@ -31,13 +32,13 @@ function setup(visibleBars: readonly Bar[] = bars) {
       symbol: { code: 'A', name: 'A', market: 'M', tickClass: 'standard', pricePrecision: 0, basePrice: 100, adjusted: true },
     }),
     update: (change: Partial<Preferences>) => { state.preferences = { ...state.preferences, ...change } },
-    toggleColor: vi.fn(), toggleTheme: vi.fn(), focusChart: vi.fn(), emitIssue: (issue) => issues.push(issue),
+    toggleColor: vi.fn(), toggleTheme: vi.fn(), focusChart, emitIssue: (issue) => issues.push(issue),
   })
   document.body.replaceChildren(analysis.toolsButton, analysis.menuNode, analysis.detailBox)
   analysis.render()
   const menu = (key: string) => analysis.menuNode.querySelector<HTMLButtonElement>(`[data-key="${key}"]`)!
   const cells = () => [...analysis.detailBox.querySelectorAll('dd')].map((node) => node.textContent)
-  return { analysis, overlays, values, issues, state, menu, cells }
+  return { analysis, overlays, values, issues, state, menu, cells, focusChart }
 }
 
 beforeEach(() => document.body.replaceChildren())
@@ -121,6 +122,7 @@ test('全部删除需要确认，关闭菜单后重新确认', () => {
   expect(overlays.setDrawings).not.toHaveBeenCalled()
   menu('clear').click()
   expect(overlays.setDrawings).toHaveBeenCalledWith([])
+  expect(menu('clear').disabled).toBe(true)
 })
 
 test('菜单打开时 Esc 关闭菜单，焦点回到工具按钮', () => {
@@ -138,4 +140,31 @@ test('没有 K 线时不开始操作，也不上报找不到的成交', () => {
   analysis.trades = [trade('1', 0)]
   expect(overlays.startDrawing).not.toHaveBeenCalled()
   expect(issues).toEqual([])
+})
+
+test('选中区间时推送行情，不替换正在看的其他面板；关闭后回到区间', () => {
+  const { analysis, cells } = setup()
+  analysis.overlayEvents.onRange({ start: START, end: START + DAY })
+  analysis.overlayEvents.onSelect('id-1')
+  analysis.onBar()
+  analysis.render()
+  expect(analysis.detailBox.textContent).toContain('已选中画线')
+  analysis.handleKey('Escape')
+  expect(cells()).toHaveLength(7)
+  analysis.handleKey('Escape')
+  expect(analysis.detailBox.hidden).toBe(true)
+})
+
+test('推送行情时面板原地更新，键盘焦点不丢', () => {
+  const { analysis, state, cells, focusChart } = setup()
+  analysis.overlayEvents.onRange({ start: START, end: START + 2 * DAY })
+  const close = analysis.detailBox.querySelector<HTMLButtonElement>('[aria-label="关闭"]')!
+  close.focus()
+  state.bars = [...bars.slice(0, 2), { ...bars[2]!, high: 150, close: 90 }]
+  analysis.onBar()
+  expect(cells()[2]).toBe('150')
+  expect(analysis.detailBox.querySelector('dd[data-direction]')?.getAttribute('data-direction')).toBe('down')
+  expect(document.activeElement).toBe(close)
+  close.click()
+  expect(focusChart).toHaveBeenCalled()
 })
