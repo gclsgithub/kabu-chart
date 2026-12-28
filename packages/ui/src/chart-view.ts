@@ -119,15 +119,13 @@ export class ChartView {
   setLoader(loader: DataLoader): void { this.#chart.setDataLoader(loader) }
 
   setSymbol(symbol: SymbolMeta): void {
-    this.clearCursor()
+    this.reset()
     this.#chart.setSymbol({ ticker: symbol.code, pricePrecision: symbol.pricePrecision, volumePrecision: 0 })
   }
 
   setPeriod(period: PeriodId): void {
-    this.clearCursor()
+    this.reset()
     this.#period = period
-    this.#wantedRange = null
-    this.#remoteCursor = null
     this.#isTimeline = period === 'timeline'
     this.#fitted = null
     this.#chart.setPeriod(CHART_PERIODS[period])
@@ -242,7 +240,11 @@ export class ChartView {
   }
 
   /** 必须在第一次 applyStyle 之后调用。 */
-  setSubIndicator(slot: 0 | 1, name: SubIndicator): void {
+  setSubIndicator(slot: 0 | 1, name: SubIndicator | null): void {
+    if (!name) {
+      this.#removeSubIndicator(slot)
+      return
+    }
     const paneId = this.#paneIds[slot]
     const previous = this.#indicatorIds[slot]
     this.#subIndicators[slot] = name
@@ -253,6 +255,16 @@ export class ChartView {
     if (previous) this.#chart.removeIndicator({ id: previous })
     this.#chart.setPaneOptions({ id: paneId, height: SUB_PANE_HEIGHT })
     this.#chart.overrideYAxis({ paneId, gap: SUB_PANE_GAP })
+    this.events.onLayout()
+  }
+
+  /** 副图里没有指标后，KLineChart 会移除这个副图。 */
+  #removeSubIndicator(slot: 0 | 1): void {
+    const id = this.#indicatorIds[slot]
+    if (!id) return
+    this.#subIndicators[slot] = null
+    this.#indicatorIds[slot] = null
+    this.#chart.removeIndicator({ id })
     this.events.onLayout()
   }
 
@@ -273,7 +285,15 @@ export class ChartView {
 
   refreshCursor(): void {
     if (this.#cursor) this.#emitCursor(this.#cursor.x)
-    else if (this.#remoteCursor) this.#drawRemoteCursor()
+    // 此时纵轴还没按新范围计算，下一帧再画，否则横线对应的价格不对
+    else if (this.#remoteCursor) requestAnimationFrame(() => { if (this.#remoteCursor && !this.#abort.signal.aborted) this.#drawRemoteCursor() })
+  }
+
+  /** 换品种或周期时，清除光标和还没对齐完的时间范围。 */
+  reset(): void {
+    this.#wantedRange = null
+    this.clearCursor()
+    this.setRemoteCursor(null)
   }
 
   clearCursor(): void {
@@ -283,10 +303,20 @@ export class ChartView {
     this.events.onCursor(null)
   }
 
+  /** 中心在屏幕内的 K 线。KLineChart 的可见范围多算边缘一根，来回同步会越来越宽。 */
   get visibleRange(): TimeSpan | null {
     const { from, to } = this.#chart.getVisibleRange()
-    const first = this.bars[Math.max(0, from)]
-    const last = this.bars[Math.min(this.bars.length, to) - 1]
+    const width = this.#candleWidth
+    const isInside = (index: number): boolean => {
+      const { x } = this.#chart.convertToPixel({ dataIndex: index }, { paneId: CANDLE_PANE }) as { x?: number }
+      return x !== undefined && x >= 0 && x <= width
+    }
+    let start = Math.max(0, from)
+    let end = Math.min(this.bars.length, to) - 1
+    while (start < end && !isInside(start)) start += 1
+    while (end > start && !isInside(end)) end -= 1
+    const first = this.bars[start]
+    const last = this.bars[end]
     return first && last ? { start: first.timestamp, end: barEnd(last.timestamp, this.#period) } : null
   }
 
@@ -324,7 +354,8 @@ export class ChartView {
 
   /** 其他图表传来的光标：只显示十字线。 */
   setRemoteCursor(span: TimeSpan | null): void {
-    if (span && this.#cursor) this.clearCursor()
+    // 由 onRemoteCursor 一并通知，不当成用户取消了光标
+    if (span) this.#cursor = null
     if (!span && !this.#remoteCursor) return
     this.#remoteCursor = span
     this.#drawRemoteCursor()
@@ -361,7 +392,7 @@ export class ChartView {
     })
     this.#chart.subscribeAction('onVisibleRangeChange', () => {
       this.refreshCursor()
-      if (!this.#isShowingRange) this.events.onVisibleRange()
+      if (!this.#isShowingRange && !this.#wantedRange) this.events.onVisibleRange()
     })
     // 用户自己操作后，不再自动对齐到之前要求的范围
     for (const type of ['pointerdown', 'wheel', 'keydown'] as const) {

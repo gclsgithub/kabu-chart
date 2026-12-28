@@ -103,13 +103,15 @@ export class ExtensionRegistry {
     this.sideArea.append(entry.sidePanel)
     this.statusArea.append(entry.statusBar)
     this.#guard(entry, () => {
-      entry.handlers = extension.attach({
+      // 纯 JavaScript 的扩展可能没有返回值
+      const handlers = extension.attach({
         ...this.core, sidePanel: entry.sidePanel, statusBar: entry.statusBar,
         setMenuItem: (item) => {
-          entry.menuItem = item
+          entry.menuItem = item && { ...item, onSelect: () => this.#guard(entry, item.onSelect) }
           this.onMenuChange()
         },
-      })
+      }) as ExtensionHandlers | undefined
+      entry.handlers = handlers ?? {}
     })
     return () => this.#remove(entry)
   }

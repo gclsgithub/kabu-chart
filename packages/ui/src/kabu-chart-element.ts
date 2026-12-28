@@ -69,13 +69,15 @@ export class KabuChartElement extends HTMLElement {
         return loadDailyBars(this.#adapter, code, maxCount, signal, (problems) =>
           this.#emitIssue({ code: 'invalid-bar', message: problems.join('；') }))
       },
-      setCursor: (span) => { if (this.#hasCurrentBars) this.#view?.setRemoteCursor(span) },
+      setCursor: (span) => { if (!span || this.#hasCurrentBars) this.#view?.setRemoteCursor(span) },
       showRange: (range) => { if (this.#hasCurrentBars) this.#view?.showRange(range) },
       setSettings: (change) => this.#update(change, false),
     },
     () => this.#analysis.renderMenu(),
     (issue) => this.#emitIssue(issue),
   )
+  /** 加入页面前要求的设置，读取已保存的设置后再应用 */
+  #pendingSettings: Partial<Preferences> = {}
   #unwatchPeers: (() => void) | null = null
   readonly #analysis = new Analysis({
     context: () => ({
@@ -139,7 +141,9 @@ export class KabuChartElement extends HTMLElement {
   }
 
   connectedCallback(): void {
-    this.#preferences = loadPreferences(this.#storage, this.#settingsKey, this.#defaultPeriod)
+    this.#preferences = { ...loadPreferences(this.#storage, this.#settingsKey, this.#defaultPeriod), ...this.#pendingSettings }
+    if (Object.keys(this.#pendingSettings).length > 0) savePreferences(this.#storage, this.#preferences, this.#settingsKey)
+    this.#pendingSettings = {}
     this.#unwatchPeers = this.#analysis.watchPeers()
     this.#adoptEarlyProperties()
     this.#render()
@@ -178,7 +182,7 @@ export class KabuChartElement extends HTMLElement {
   attributeChangedCallback(name: string, previous: string | null, value: string | null): void {
     if (previous === value || !this.#view) return
     if (name === 'locale') this.#render()
-    else if (name === 'sub-panes') this.#start()
+    else if (name === 'sub-panes') this.#applySubPanes()
     else void this.#loadSymbol()
   }
 
@@ -208,7 +212,10 @@ export class KabuChartElement extends HTMLElement {
     const view = new ChartView(this.#canvas, {
       onCursor: (cursor) => this.#onCursor(cursor),
       onLayout: () => this.#placeTitles(),
-      onRemoteCursor: (span) => this.#extensions.emit('onCursor', span, true),
+      onRemoteCursor: (span) => {
+        this.#renderInfo(null)
+        this.#extensions.emit('onCursor', span, true)
+      },
       onVisibleRange: () => {
         const range = this.#hasCurrentBars ? view.visibleRange : null
         if (range) this.#extensions.emit('onRange', range)
@@ -222,7 +229,7 @@ export class KabuChartElement extends HTMLElement {
     this.#view = view
     view.setPeriod(this.#preferences.period)
     this.#render()
-    for (const slot of [0, 1] as const) if (slot < this.#subPaneCount) view.setSubIndicator(slot, this.#preferences.subIndicators[slot])
+    this.#applySubPanes()
     const extra = SUB_INDICATORS.find((name) => name === this.getAttribute('extra-indicator'))
     if (extra) view.addFixedIndicator(extra)
     view.setLoader(this.#createLoader(feed))
@@ -259,7 +266,7 @@ export class KabuChartElement extends HTMLElement {
     this.#name.textContent = name
     this.#quote.textContent = ''
     this.#info.hidden = true
-    this.#view?.clearCursor()
+    this.#view?.reset()
     this.#renderLimits()
     this.#extensions.emit('onState', this.#extensionState)
   }
@@ -363,9 +370,12 @@ export class KabuChartElement extends HTMLElement {
   }
 
   #update(change: Partial<Preferences>, isByUser = true): void {
+    if (!this.isConnected) this.#pendingSettings = { ...this.#pendingSettings, ...change }
+    // KLineChart 收到相同周期时不会重新加载
+    const isPeriodChanged = change.period !== undefined && change.period !== this.#preferences.period
     this.#preferences = { ...this.#preferences, ...change }
-    savePreferences(this.#storage, this.#preferences, this.#settingsKey)
-    if (change.period) {
+    if (this.isConnected) savePreferences(this.#storage, this.#preferences, this.#settingsKey)
+    if (change.period && isPeriodChanged) {
       this.#analysis.cancel()
       this.#hasCurrentBars = false
       this.#view?.setPeriod(change.period)
@@ -539,8 +549,18 @@ export class KabuChartElement extends HTMLElement {
     )
   }
 
+  /** 增减副图，不重新加载，也不改变位置。 */
+  #applySubPanes(): void {
+    for (const slot of [0, 1] as const) {
+      this.#view?.setSubIndicator(slot, slot < this.#subPaneCount ? this.#preferences.subIndicators[slot] : null)
+    }
+  }
+
   #placeTitles(): void {
-    for (const { slot, top } of this.#view?.paneTitlePositions() ?? []) {
+    const positions = this.#view?.paneTitlePositions() ?? []
+    if (positions.length === 0) this.#analysis.detailBox.style.removeProperty('--sub-top')
+    for (const title of this.#titles) title.hidden = true
+    for (const { slot, top } of positions) {
       if (slot === 0) this.#analysis.detailBox.style.setProperty('--sub-top', `${top}px`)
       this.#titles[slot].style.top = `${top}px`
       this.#titles[slot].hidden = false
