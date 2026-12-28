@@ -1,4 +1,4 @@
-import type { Bar, ChartDataAdapter, PeriodId, StreamHandlers, SymbolMeta } from '@kabu-chart/core'
+import type { Bar, ChartDataAdapter, MarginBalance, Trade, PeriodId, StreamHandlers, SymbolMeta } from '@kabu-chart/core'
 import { createSyntheticBars } from './synthetic'
 
 const SYMBOLS: Record<string, { readonly name: string; readonly seed: number; readonly close: number }> = {
@@ -29,6 +29,32 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
     signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason) }, { once: true })
   })
 }
+
+const MARGIN_WEEKS = 200
+const WEEK = 7 * 24 * 60 * 60 * 1000
+/** 虚构的信用残，按每周五申込日 */
+function syntheticMargin(seed: number): MarginBalance[] {
+  const last = Date.parse('2026-12-18T00:00:00Z')
+  return Array.from({ length: MARGIN_WEEKS }, (_, index) => {
+    const week = MARGIN_WEEKS - 1 - index
+    return {
+      date: new Date(last - week * WEEK).toISOString().slice(0, 10),
+      long: Math.round(900 + 300 * Math.sin((week + seed) / 7)) * 1000,
+      // 演示卖残为零时倍率显示"—"
+      short: week === 2 ? 0 : Math.round(320 + 160 * Math.cos((week + seed) / 5)) * 1000,
+    }
+  })
+}
+
+const tradeAt = (id: string, time: string, side: Trade['side'], price: number, quantity: number): Trade =>
+  ({ id, code: 'DEMO1', timestamp: Date.parse(`${time}+09:00`), side, price, quantity })
+/** 虚构的成交记录 */
+export const DEMO_TRADES: readonly Trade[] = [
+  tradeAt('demo-1', '2026-11-20T09:05:00', 'buy', 2500, 100),
+  tradeAt('demo-2', '2026-11-20T14:12:30', 'buy', 2490, 200),
+  tradeAt('demo-3', '2026-12-11T10:30:00', 'sell', 2530, 300),
+  tradeAt('demo-4', '2026-12-25T15:30:00', 'buy', 2480, 100),
+]
 
 export function createDemoAdapter(options: DemoOptions): DemoAdapter {
   const cache = new Map<string, Record<PeriodId, readonly Bar[]>>()
@@ -80,6 +106,11 @@ export function createDemoAdapter(options: DemoOptions): DemoAdapter {
     async getFloatShares(_code, signal) {
       await wait(options.delayMs, signal)
       return [{ effectiveFrom: '2000-01-01', shares: FLOAT_SHARES }]
+    },
+
+    async getMarginBalance(code, signal) {
+      await wait(options.delayMs, signal)
+      return syntheticMargin(find(code).seed)
     },
 
     subscribeBar({ code, period }, handlers) {

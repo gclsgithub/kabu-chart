@@ -1,6 +1,6 @@
 import { defineKabuChart, type KabuChartElement } from '@kabu-chart/ui'
 import { runBenchmark } from './benchmark'
-import { createDemoAdapter } from './demo-adapter'
+import { createDemoAdapter, DEMO_TRADES } from './demo-adapter'
 
 defineKabuChart()
 
@@ -16,6 +16,7 @@ const locale = params.get('locale') ?? 'ja'
 chart.setAttribute('locale', locale)
 document.querySelector<HTMLSelectElement>('#locale')!.value = locale
 if (params.has('bench')) chart.setAttribute('extra-indicator', 'KDJ')
+chart.trades = DEMO_TRADES
 chart.adapter = adapter
 
 document.querySelector('#symbol')!.addEventListener('change', (event) => {

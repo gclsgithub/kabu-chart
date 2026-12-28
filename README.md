@@ -28,8 +28,11 @@ chart.setAttribute('symbol', '0000')
 ```
 
 - 属性：`symbol`、`locale`（`ja`、`zh`、`en`）、`persist="off"`（不保存用户设置）、`extra-indicator`（第三个固定副图）。
-- 事件：`kabu-issue`（加载失败或数据无效）、`kabu-period-change`。
+- 事件：`kabu-issue`（加载失败、数据无效或单个指标出错）、`kabu-period-change`。
 - 时间戳为 UTC 毫秒。日、周、月线使用东京时间当天 0 点。
+- 成交记录：`chart.trades = [{ id, code, timestamp, side: 'buy' | 'sell', price, quantity }]`，可包含多个品种，只显示与 `symbol` 代码相同的成交。
+- 信用残：适配器可选方法 `getMarginBalance(code, signal)`，返回 `[{ date, long, short }]`。`date` 是申込日（`YYYY-MM-DD`），单位为股。
+- 画线按品种保存在浏览器的 `localStorage`，`persist="off"` 时不保存。
 - 涨跌停价格由 `getSymbol` 的 `priceLimits` 提供，或通过 `chart.ruleTables` 传入已核对的规则表。
 
 ## 检查
