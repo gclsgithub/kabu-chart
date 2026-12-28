@@ -9,7 +9,7 @@ function memoryStorage(initial: string | null = null) {
 test('保存后可以恢复', () => {
   const storage = memoryStorage()
   const saved: Preferences = {
-    period: '5m', subIndicators: ['KDJ', 'RSI'], mainIndicator: 'ICHIMOKU', ichimokuParams: [7, 22, 44], colorScheme: 'red-green', theme: 'dark',
+    period: '5m', subIndicators: ['KDJ', 'MARGIN'], mainIndicator: 'ICHIMOKU', ichimokuParams: [7, 22, 44], colorScheme: 'red-green', theme: 'dark',
   }
   expect(savePreferences(storage, saved)).toBe(true)
   expect(loadPreferences(storage)).toEqual(saved)
@@ -34,5 +34,6 @@ test('存储不可用时不抛出错误', () => {
 
 test('副图指标循环切换', () => {
   expect(nextSubIndicator('VOL')).toBe('MACD')
-  expect(nextSubIndicator('OBV')).toBe('VOL')
+  expect(nextSubIndicator('OBV')).toBe('MARGIN')
+  expect(nextSubIndicator('MARGIN')).toBe('VOL')
 })

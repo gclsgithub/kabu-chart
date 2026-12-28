@@ -63,7 +63,7 @@ test('按钮不小于 44×44，页面没有横向溢出', async ({ page }) => {
   await openReady(page)
   const sizes = await page.locator('kabu-chart button:visible').evaluateAll((nodes) =>
     nodes.map((node) => { const box = node.getBoundingClientRect(); return { width: box.width, height: box.height } }))
-  expect(sizes.length).toBeGreaterThanOrEqual(13)
+  expect(sizes.length).toBeGreaterThanOrEqual(12)
   for (const { width, height } of sizes) {
     expect(width).toBeGreaterThanOrEqual(44)
     expect(height).toBeGreaterThanOrEqual(44)

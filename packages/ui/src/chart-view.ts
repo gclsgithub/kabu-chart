@@ -1,8 +1,14 @@
-import { MA_PERIODS, type PeriodId, type SubIndicator, type SymbolMeta } from '@kabu-chart/core'
+import {
+  ichimokuShift, MA_PERIODS, type DrawingPoint, type IchimokuParams, type MainIndicator, type MarginBalance, type PeriodId, type SubIndicator, type SymbolMeta,
+} from '@kabu-chart/core'
 import type { PriceLimits } from '@kabu-chart/rules-jp'
 import { dispose, init, type Chart, type Crosshair, type DataLoader, type KLineData, type Period } from 'klinecharts'
 import { LIMIT_LINE, registerChartExtensions, SESSION_DIVIDER } from './chart-extensions'
 import { isIntraday } from './format'
+import { ICHIMOKU, type IchimokuExtend } from './ichimoku-indicator'
+import type { MessageKey } from './i18n'
+import { MARGIN, type MarginExtend } from './margin-indicator'
+import { OverlayLayer, type OverlayLayerEvents } from './overlay-layer'
 import { chartStyles, type Palette } from './theme'
 
 const CANDLE_PANE = 'candle_pane'
@@ -14,6 +20,8 @@ const DEFAULT_BAR_SPACE = 8
 /** 东证一天的分钟数：上午 150，下午 180 */
 const MINUTES_PER_DAY = 330
 const RIGHT_OFFSET = 12
+/** 一目均衡表的云伸到未来，最多让出这个比例的宽度 */
+const MAX_FUTURE_RATIO = 0.3
 /** 判断用户是否改过缩放或位置时允许的误差（像素） */
 const FIT_TOLERANCE = 0.01
 const SUB_PANE_HEIGHT = 84
@@ -38,10 +46,23 @@ export interface PaneTitlePosition {
   readonly top: number
 }
 
-export interface ChartViewEvents {
+export interface ChartAppearance {
+  readonly palette: Palette
+  readonly period: PeriodId
+  readonly messages: Record<MessageKey, string>
+  readonly mainIndicator: MainIndicator
+  readonly ichimokuParams: IchimokuParams
+  readonly ichimokuColors: readonly string[]
+  readonly margin: readonly MarginBalance[]
+}
+
+export interface ChartViewEvents extends OverlayLayerEvents {
   /** null 表示光标已取消 */
   readonly onCursor: (cursor: CursorPosition | null) => void
   readonly onLayout: () => void
+  readonly onIndicatorError: (name: string, error: unknown) => void
+  /** 光标处按下 Enter */
+  readonly onPick: (point: DrawingPoint) => void
 }
 
 /** 唯一直接操作 KLineChart 的类。 */
@@ -49,6 +70,9 @@ export class ChartView {
   readonly #chart: Chart
   readonly #surface: HTMLElement
   readonly #abort = new AbortController()
+  readonly overlays: OverlayLayer
+  #appearance: ChartAppearance | null = null
+  #subIndicators: [SubIndicator | null, SubIndicator | null] = [null, null]
   #cursor: { x: number; y: number } | null = null
   #cursorEvents = 0
   #isTimeline = false
@@ -70,6 +94,7 @@ export class ChartView {
     this.#surface = surface
     surface.tabIndex = 0
     // KLineChart 用内联样式去掉了焦点框，由 .canvas 的样式代替
+    this.overlays = new OverlayLayer(chart, events)
     this.#listen()
   }
 
@@ -95,7 +120,7 @@ export class ChartView {
     const width = this.#candleWidth
     const barSpace = this.#isTimeline ? Math.max(BAR_SPACE.min, (width - RIGHT_OFFSET) / MINUTES_PER_DAY) : DEFAULT_BAR_SPACE
     this.#chart.setBarSpace(barSpace)
-    this.#chart.setOffsetRightDistance(RIGHT_OFFSET)
+    this.#chart.setOffsetRightDistance(this.#rightOffset(barSpace))
     this.#fitted = { width, barSpace }
   }
 
@@ -116,21 +141,67 @@ export class ChartView {
     this.#chart.setStyles({ candle: { priceMark: { last: { upColor: color, downColor: color, noChangeColor: color } } } })
   }
 
+  focus(): void { this.#surface.focus() }
+
   setLabel(label: string): void {
     this.#surface.setAttribute('role', 'application')
     this.#surface.setAttribute('aria-label', label)
   }
 
-  applyStyle(palette: Palette, period: PeriodId): void {
+  applyStyle(appearance: ChartAppearance): void {
+    const { palette, period } = appearance
+    const isMainChanged = this.#appearance !== null && this.#appearance.mainIndicator !== appearance.mainIndicator
+    this.#appearance = appearance
     this.#chart.setStyles(chartStyles(palette, this.#isTimeline))
     this.#lastPriceColor = null
     this.#chart.removeIndicator({ paneId: CANDLE_PANE })
-    if (!this.#isTimeline) {
-      this.#chart.createIndicator({ name: 'MA', paneId: CANDLE_PANE, calcParams: [...MA_PERIODS] }, true)
-    }
+    if (!this.#isTimeline) this.#createMainIndicator(appearance)
+    if (isMainChanged && !this.#isTimeline) this.#chart.setOffsetRightDistance(this.#rightOffset(this.#chart.getBarSpace().bar))
     if (isIntraday(period)) {
       this.#chart.createIndicator({ name: SESSION_DIVIDER, paneId: CANDLE_PANE, extendData: { color: palette.muted } }, true)
     }
+    // 信用残的图例和颜色由 extendData 决定，需要重建
+    this.#subIndicators.forEach((name, slot) => { if (name === 'MARGIN') this.setSubIndicator(slot as 0 | 1, name) })
+  }
+
+  #createMainIndicator({ mainIndicator, ichimokuParams, ichimokuColors, messages, palette }: ChartAppearance): void {
+    if (mainIndicator === 'MA') {
+      this.#chart.createIndicator({ name: 'MA', paneId: CANDLE_PANE, calcParams: [...MA_PERIODS] }, true)
+      return
+    }
+    const extendData: IchimokuExtend = {
+      labels: {
+        tenkan: messages['ichimoku.tenkan'], kijun: messages['ichimoku.kijun'],
+        senkouA: messages['ichimoku.senkouA'], senkouB: messages['ichimoku.senkouB'], chikou: messages['ichimoku.chikou'],
+      },
+      cloud: { rising: palette.up, falling: palette.down },
+      onError: (error) => this.events.onIndicatorError(mainIndicator, error),
+    }
+    this.#chart.createIndicator({
+      name: ICHIMOKU, paneId: CANDLE_PANE, calcParams: [...ichimokuParams], extendData,
+      styles: { lines: ichimokuColors.map((color) => ({ color, size: 1, style: 'solid' as const, smooth: false, dashedValue: [2, 2] })) },
+    }, true)
+  }
+
+  #rightOffset(barSpace: number): number {
+    if (this.#isTimeline || this.#appearance?.mainIndicator !== 'ICHIMOKU') return RIGHT_OFFSET
+    return RIGHT_OFFSET + Math.min(ichimokuShift(this.#appearance.ichimokuParams) * barSpace, this.#candleWidth * MAX_FUTURE_RATIO)
+  }
+
+  #marginOptions() {
+    const appearance = this.#appearance
+    if (!appearance) return { name: MARGIN }
+    const { messages, palette, margin, period } = appearance
+    const extendData: MarginExtend = {
+      history: margin, period,
+      labels: {
+        long: messages['margin.long'], short: messages['margin.short'], ratio: messages['margin.ratio'], date: messages['margin.date'],
+        empty: messages['status.empty'], failed: messages['indicator.failed'],
+      },
+      colors: { long: palette.up, short: palette.down, text: palette.muted },
+      onError: (error) => this.events.onIndicatorError('MARGIN', error),
+    }
+    return { name: MARGIN, extendData }
   }
 
   setLimits(limits: PriceLimits | null, labels: { readonly upper: string; readonly lower: string }, palette: Palette): void {
@@ -142,12 +213,15 @@ export class ChartView {
     ])
   }
 
+  /** 必须在第一次 applyStyle 之后调用。 */
   setSubIndicator(slot: 0 | 1, name: SubIndicator): void {
     const paneId = this.#paneIds[slot]
     const previous = this.#indicatorIds[slot]
+    this.#subIndicators[slot] = name
     const calcParams = SUB_PARAMS[name]
+    const options = name === 'MARGIN' ? this.#marginOptions() : { name, ...(calcParams ? { calcParams } : {}) }
     // 先加后删，避免面板被移除后重建而闪烁
-    this.#indicatorIds[slot] = this.#chart.createIndicator({ name, paneId, ...(calcParams ? { calcParams } : {}) }, true)
+    this.#indicatorIds[slot] = this.#chart.createIndicator({ ...options, paneId }, true)
     if (previous) this.#chart.removeIndicator({ id: previous })
     this.#chart.setPaneOptions({ id: paneId, height: SUB_PANE_HEIGHT })
     this.#chart.overrideYAxis({ paneId, gap: SUB_PANE_GAP })
@@ -237,11 +311,18 @@ export class ChartView {
       ArrowRight: () => this.#moveCursor(1),
       ArrowUp: () => this.#zoom(ZOOM_RATIO),
       ArrowDown: () => this.#zoom(1 / ZOOM_RATIO),
+      Enter: () => this.#pick(),
     }
     const action = actions[event.key]
     if (!action) return
     event.preventDefault()
     action()
+  }
+
+  #pick(): void {
+    const index = this.#cursor ? this.#indexAt(this.#cursor.x) : null
+    const bar = index === null ? undefined : this.bars[index]
+    if (bar) this.events.onPick({ timestamp: bar.timestamp, value: bar.close })
   }
 
   #zoom(ratio: number): void {

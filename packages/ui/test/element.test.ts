@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { Bar, ChartDataAdapter, ChartIssue, StreamHandlers, SymbolMeta } from '@kabu-chart/core'
+import type { Bar, ChartDataAdapter, ChartIssue, StreamHandlers, SymbolMeta, Trade } from '@kabu-chart/core'
 import type { RuleTable } from '@kabu-chart/rules-jp'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { defineKabuChart, KabuChartElement } from '../src/kabu-chart-element'
@@ -172,4 +172,60 @@ test('有错误的规则表被忽略并上报', async () => {
   }
   chart.ruleTables = [broken]
   expect(issues).toMatchObject([{ code: 'invalid-rule-table', message: 'limits: 表格为空' }])
+})
+
+const tradeOf = (id: string, code: string, timestamp: number): Trade => ({ id, code, timestamp, side: 'buy', price: 100, quantity: 100 })
+const cursorRows = (chart: KabuChartElement) => [...part(chart, '.info').querySelectorAll('dt')].map((node) => node.textContent)
+
+test('只显示当前品种的成交，找不到 K 线的成交只上报一次', async () => {
+  const chart = await mount(createAdapter())
+  chart.setAttribute('locale', 'zh')
+  chart.trades = [tradeOf('own', 'A', START + DAY + 1), tradeOf('other', 'B', START + DAY + 1), tradeOf('late', 'A', START + 9 * DAY)]
+  clickPeriod(chart, '1w')
+  await settle()
+  clickPeriod(chart, '1d')
+  await settle()
+  expect(issues.filter(({ code }) => code === 'unmatched-trade').map(({ message }) => message)).toEqual(['成交 late 的时刻没有 K 线'])
+  pressLeft(chart)
+  expect(cursorRows(chart).filter((label) => label === '买')).toHaveLength(1)
+  chart.setAttribute('symbol', 'B')
+  await settle()
+  pressLeft(chart)
+  expect(cursorRows(chart).filter((label) => label === '买')).toHaveLength(1)
+})
+
+test('无效成交被上报，其余照常', async () => {
+  const chart = await mount(createAdapter())
+  chart.trades = [tradeOf('', 'A', START), tradeOf('ok', 'A', START + DAY)]
+  expect(issues.map(({ code }) => code)).toEqual(['invalid-trade'])
+  pressLeft(chart)
+  expect(cursorRows(chart)).toContain('買')
+})
+
+test('信用残失败或无效时只上报，图表照常', async () => {
+  const chart = await mount(createAdapter({ getMarginBalance: async () => [{ date: 'x', long: 1, short: 1 }] }))
+  expect(issues).toMatchObject([{ code: 'optional-data-failed', message: '第 1 条信用残无效' }])
+  expect(part(chart, '.cover').hidden).toBe(true)
+  expect(part(chart, '.quote').textContent).toContain('105')
+})
+
+test('一目均衡表参数无效时标出，不改变设置', async () => {
+  const chart = await mount(createAdapter())
+  part(chart, '[data-testid="tools"]').click()
+  part(chart, '[data-key="ICHIMOKU"]').click()
+  const inputs = [...chart.shadowRoot!.querySelectorAll<HTMLInputElement>('.params input')]
+  expect(inputs.map(({ value }) => value)).toEqual(['9', '26', '52'])
+  inputs[0]!.value = '0'
+  inputs[0]!.dispatchEvent(new Event('change'))
+  expect(inputs[0]!.getAttribute('aria-invalid')).toBe('true')
+  part(chart, '[data-key="MA"]').click()
+  part(chart, '[data-key="ICHIMOKU"]').click()
+  expect(inputs[0]!.value).toBe('9')
+})
+
+test('没有 K 线时不能开始画线', async () => {
+  const chart = await mount(createAdapter(), 'BAD')
+  part(chart, '[data-testid="tools"]').click()
+  part(chart, '[data-key="segment"]').click()
+  expect(part(chart, '.detail').hidden).toBe(true)
 })

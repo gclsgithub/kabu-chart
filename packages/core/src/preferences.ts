@@ -1,7 +1,7 @@
 import { DEFAULT_ICHIMOKU, isIchimokuParams, type IchimokuParams } from './ichimoku'
 import { PERIODS, type PeriodId } from './types'
 
-export const SUB_INDICATORS = ['VOL', 'MACD', 'KDJ', 'RSI', 'WR', 'OBV'] as const
+export const SUB_INDICATORS = ['VOL', 'MACD', 'KDJ', 'RSI', 'WR', 'OBV', 'MARGIN'] as const
 export type SubIndicator = (typeof SUB_INDICATORS)[number]
 export const MAIN_INDICATORS = ['MA', 'ICHIMOKU'] as const
 export type MainIndicator = (typeof MAIN_INDICATORS)[number]

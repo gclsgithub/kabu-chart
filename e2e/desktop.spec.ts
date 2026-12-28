@@ -73,7 +73,7 @@ test('键盘聚焦图表时有可见边框，鼠标点击时没有', async ({ pa
   await page.keyboard.press('Tab')
   await expect(page.getByRole('application')).toBeFocused()
   expect(await outline()).toBe('solid')
-  await page.getByTestId('theme').click()
+  await page.getByTestId('fullscreen').focus()
   const point = await pointIn(canvas, 0.5)
   await page.mouse.click(point.x, point.y)
   expect(await outline()).toBe('none')

@@ -107,6 +107,7 @@ test('主题和配色可以切换', async ({ page }) => {
   await openReady(page)
   const variable = (name: string) => page.locator('.root').evaluate((node, key) => getComputedStyle(node).getPropertyValue(key), name)
   const before = { surface: await variable('--surface'), down: await variable('--down') }
+  await page.getByTestId('tools').click()
   await page.getByTestId('theme').click()
   expect(await variable('--surface')).not.toBe(before.surface)
   await page.getByTestId('color').click()

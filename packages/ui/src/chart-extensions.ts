@@ -1,5 +1,8 @@
 import { sessionBoundary } from '@kabu-chart/rules-jp'
 import { registerIndicator, registerOverlay } from 'klinecharts'
+import { registerIchimoku } from './ichimoku-indicator'
+import { registerMargin } from './margin-indicator'
+import { registerOverlays } from './overlay-templates'
 
 export const SESSION_DIVIDER = 'KABU_SESSION_DIVIDER'
 export const LIMIT_LINE = 'kabuLimitLine'
@@ -7,10 +10,13 @@ const LUNCH_DASH = [3, 4]
 
 let isRegistered = false
 
-/** 向 KLineChart 注册午休/跨日分隔线和涨跌停线。重复调用无副作用。 */
+/** 向 KLineChart 注册全部自定义指标和图层。重复调用无副作用。 */
 export function registerChartExtensions(): void {
   if (isRegistered) return
   isRegistered = true
+  registerIchimoku()
+  registerMargin()
+  registerOverlays()
 
   registerIndicator<object, unknown, { color: string }>({
     name: SESSION_DIVIDER,

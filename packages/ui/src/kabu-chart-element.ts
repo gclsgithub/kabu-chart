@@ -1,8 +1,11 @@
 import {
-  BarFeed, barInfoAt, COLOR_SCHEMES, findFloatSharesProblem, findSymbolProblem, loadPreferences, nextSubIndicator, PERIODS, savePreferences, SUB_INDICATORS, THEMES,
-  type Bar, type ChartDataAdapter, type ChartIssue, type FloatShares, type IssueCode, type PeriodId, type Preferences, type SymbolMeta,
+  BarFeed, barInfoAt, COLOR_SCHEMES, findFloatSharesProblem, findMarginProblem, findSymbolProblem, loadPreferences, nextSubIndicator, PERIODS,
+  savePreferences, SUB_INDICATORS, THEMES,
+  type Bar, type ChartDataAdapter, type ChartIssue, type FloatShares, type IssueCode, type MarginBalance, type PeriodId, type Preferences,
+  type SymbolMeta, type Trade,
 } from '@kabu-chart/core'
 import { findRuleTableProblems, priceLimitsFor, selectRuleTable, tokyoDate, type RuleTable } from '@kabu-chart/rules-jp'
+import { Analysis } from './analysis'
 import { ChartView, type CursorPosition } from './chart-view'
 import { button, element } from './dom'
 import { formatClock, formatPrice, formatRate, formatSigned, isIntraday } from './format'
@@ -10,7 +13,7 @@ import { MESSAGES, periodKey, resolveLocale, type MessageKey } from './i18n'
 import { directionOf, panelSide, renderInfoPanel } from './info-panel'
 import { createKLineLoader } from './kline-loader'
 import { paletteVariables, STYLES } from './styles'
-import { paletteFor, type Palette } from './theme'
+import { ICHIMOKU_COLORS, paletteFor, type Palette } from './theme'
 
 type Cover = { readonly key: MessageKey; readonly reason?: string; readonly retry?: () => void } | null
 
@@ -42,6 +45,9 @@ export class KabuChartElement extends HTMLElement {
   /** 图表里的 K 线是否属于当前品种和周期。KLineChart 切换时会保留旧 K 线。 */
   #hasCurrentBars = false
   #floatShares: readonly FloatShares[] = []
+  #margin: readonly MarginBalance[] = []
+  /** 已上报过的指标，避免每次重算重复上报 */
+  #failedIndicators: ReadonlySet<string> = new Set()
   #symbolRequest = new AbortController()
   #lastUpdate: number | null = null
   #isInterrupted = false
@@ -51,10 +57,17 @@ export class KabuChartElement extends HTMLElement {
 
   readonly #name = element('span', { class: 'name' })
   readonly #quote = element('span', { class: 'quote', 'data-testid': 'quote' })
-  readonly #colorButton = button({ 'data-testid': 'color' }, '◐', () =>
-    this.#update({ colorScheme: following(COLOR_SCHEMES, this.#preferences.colorScheme) }))
-  readonly #themeButton = button({ 'data-testid': 'theme' }, '☾', () =>
-    this.#update({ theme: following(THEMES, this.#preferences.theme) }))
+  readonly #analysis = new Analysis({
+    context: () => ({
+      overlays: this.#view?.overlays ?? null, symbol: this.#symbol, bars: this.#currentBars, preferences: this.#preferences,
+      messages: this.#messages, palette: this.#palette, storage: this.#storage,
+    }),
+    update: (change) => this.#update(change),
+    toggleColor: () => this.#update({ colorScheme: following(COLOR_SCHEMES, this.#preferences.colorScheme) }),
+    toggleTheme: () => this.#update({ theme: following(THEMES, this.#preferences.theme) }),
+    emitIssue: (issue) => this.#emitIssue(issue),
+    focusChart: () => this.#view?.focus(),
+  })
   readonly #fullscreenButton = button({ 'data-testid': 'fullscreen' }, '⛶', () => void this.#toggleFullscreen())
   readonly #toolbar = element('div', { class: 'toolbar', role: 'group' })
   readonly #notice = element('div', { class: 'notice', role: 'status', hidden: '' })
@@ -63,9 +76,10 @@ export class KabuChartElement extends HTMLElement {
   readonly #info = element('dl', { class: 'info', 'data-testid': 'info', hidden: '' })
   readonly #coverBox = element('div', { class: 'cover', role: 'status', hidden: '' })
   readonly #root = element('div', { class: 'root' },
-    element('div', { class: 'header' }, this.#name, this.#quote, this.#colorButton, this.#themeButton, this.#fullscreenButton),
+    element('div', { class: 'header' }, this.#name, this.#quote, this.#analysis.toolsButton, this.#fullscreenButton),
     this.#toolbar, this.#notice,
-    element('div', { class: 'plot' }, this.#canvas, ...this.#titles, this.#info, this.#coverBox))
+    element('div', { class: 'plot' }, this.#canvas, ...this.#titles, this.#info, this.#analysis.detailBox, this.#coverBox,
+      this.#analysis.menuNode))
 
   constructor() {
     super()
@@ -73,6 +87,7 @@ export class KabuChartElement extends HTMLElement {
     for (const period of PERIODS) {
       this.#toolbar.append(button({ 'data-period': period }, '', () => this.#selectPeriod(period)))
     }
+    this.#canvas.addEventListener('pointerdown', () => this.#analysis.toggleMenu(false))
   }
 
   get adapter(): ChartDataAdapter | null { return this.#adapter }
@@ -91,18 +106,21 @@ export class KabuChartElement extends HTMLElement {
     this.#renderLimits()
   }
 
+  /** 全部品种的成交记录。只显示代码与当前品种相同的部分。 */
+  set trades(trades: readonly Trade[]) { this.#analysis.trades = trades }
+
   connectedCallback(): void {
     this.#preferences = loadPreferences(this.#storage)
     this.#adoptEarlyProperties()
     this.#render()
     if (this.#adapter) this.#start()
-    this.addEventListener('keydown', this.#onEscape)
+    this.addEventListener('keydown', this.#onKeyDown)
     document.addEventListener('fullscreenchange', this.#onFullscreenChange)
   }
 
   /** 组件注册前赋值会在元素上留下普通属性并遮住 setter，这里取出后重新赋值。 */
   #adoptEarlyProperties(): void {
-    const early = this as { adapter?: ChartDataAdapter | null; ruleTables?: readonly RuleTable[] }
+    const early = this as { adapter?: ChartDataAdapter | null; ruleTables?: readonly RuleTable[]; trades?: readonly Trade[] }
     if (Object.hasOwn(this, 'adapter')) {
       const { adapter } = early
       delete early.adapter
@@ -113,10 +131,15 @@ export class KabuChartElement extends HTMLElement {
       delete early.ruleTables
       this.ruleTables = ruleTables ?? []
     }
+    if (Object.hasOwn(this, 'trades')) {
+      const { trades } = early
+      delete early.trades
+      this.trades = trades ?? []
+    }
   }
 
   disconnectedCallback(): void {
-    this.removeEventListener('keydown', this.#onEscape)
+    this.removeEventListener('keydown', this.#onKeyDown)
     document.removeEventListener('fullscreenchange', this.#onFullscreenChange)
     this.#stop()
   }
@@ -129,6 +152,7 @@ export class KabuChartElement extends HTMLElement {
 
   get #storage(): Storage | null { return this.getAttribute('persist') === 'off' ? null : browserStorage() }
   get #messages(): Record<MessageKey, string> { return MESSAGES[resolveLocale(this.getAttribute('locale'))] }
+  get #currentBars(): readonly Bar[] { return this.#hasCurrentBars ? (this.#view?.bars as Bar[] | undefined) ?? [] : [] }
   get #palette(): Palette { return paletteFor(this.#preferences.colorScheme, this.#preferences.theme) }
 
   #start(): void {
@@ -139,10 +163,14 @@ export class KabuChartElement extends HTMLElement {
     const view = new ChartView(this.#canvas, {
       onCursor: (cursor) => this.#renderInfo(cursor),
       onLayout: () => this.#placeTitles(),
+      onIndicatorError: (name, error) => this.#reportIndicator(name, error),
+      onPick: (point) => this.#analysis.pick(point),
+      ...this.#analysis.overlayEvents,
     })
     this.#feed = feed
     this.#view = view
     view.setPeriod(this.#preferences.period)
+    this.#render()
     view.setSubIndicator(0, this.#preferences.subIndicators[0])
     view.setSubIndicator(1, this.#preferences.subIndicators[1])
     const extra = SUB_INDICATORS.find((name) => name === this.getAttribute('extra-indicator'))
@@ -153,7 +181,6 @@ export class KabuChartElement extends HTMLElement {
       this.#view?.refitAfterResize()
     }))
     this.#resize.observe(this.#canvas)
-    this.#render()
     void this.#loadSymbol()
   }
 
@@ -175,6 +202,9 @@ export class KabuChartElement extends HTMLElement {
     this.#symbol = null
     this.#hasCurrentBars = false
     this.#floatShares = []
+    this.#margin = []
+    this.#failedIndicators = new Set()
+    this.#analysis.clearSymbol()
     this.#lastUpdate = null
     this.#name.textContent = name
     this.#quote.textContent = ''
@@ -197,6 +227,7 @@ export class KabuChartElement extends HTMLElement {
         this.#setCover(isEmpty ? { key: 'status.empty' } : null)
         this.#renderQuote()
         this.#renderLimits()
+        this.#analysis.refresh()
       },
       onLoadFailed: (error, retry) => this.#fail('load-failed', error, retry),
       onHistoryFailed: (error, retry) => {
@@ -207,6 +238,7 @@ export class KabuChartElement extends HTMLElement {
       onHistoryLoaded: () => {
         this.#retryHistory = null
         this.#renderNotice()
+        this.#analysis.refresh()
         this.#view?.refreshCursor()
       },
       onBar: (bar) => this.#onBar(bar),
@@ -236,20 +268,35 @@ export class KabuChartElement extends HTMLElement {
       this.#symbol = symbol
       this.#name.textContent = `${symbol.name} ${symbol.code}`
       this.#view?.setSymbol(symbol)
-      void this.#loadFloatShares(adapter, code, request.signal)
+      this.#analysis.loadSymbol(symbol)
+      this.#render()
+      void this.#loadOptional(request.signal, adapter.getFloatShares?.bind(adapter), code, findFloatSharesProblem, (shares) => {
+        this.#floatShares = shares
+        this.#view?.refreshCursor()
+      })
+      void this.#loadOptional(request.signal, adapter.getMarginBalance?.bind(adapter), code, findMarginProblem, (margin) => {
+        this.#margin = margin
+        this.#applyAppearance()
+      })
     } catch (error) {
       if (!request.signal.aborted) this.#fail('symbol-failed', error, () => void this.#loadSymbol())
     }
   }
 
-  async #loadFloatShares(adapter: ChartDataAdapter, code: string, signal: AbortSignal): Promise<void> {
+  /** 可选数据失败时只上报，不影响图表。 */
+  async #loadOptional<T>(
+    signal: AbortSignal,
+    load: ((code: string, signal: AbortSignal) => Promise<readonly T[]>) | undefined,
+    code: string,
+    findProblem: (items: readonly T[]) => string | null,
+    apply: (items: readonly T[]) => void,
+  ): Promise<void> {
     try {
-      const shares = await adapter.getFloatShares?.(code, signal)
-      if (signal.aborted || !shares) return
-      const problem = findFloatSharesProblem(shares)
+      const items = await load?.(code, signal)
+      if (signal.aborted || !items) return
+      const problem = findProblem(items)
       if (problem) throw new Error(problem)
-      this.#floatShares = shares
-      this.#view?.refreshCursor()
+      apply(items)
     } catch (error) {
       if (!signal.aborted) this.#emitIssue(this.#issue('optional-data-failed', error))
     }
@@ -264,7 +311,11 @@ export class KabuChartElement extends HTMLElement {
   #update(change: Partial<Preferences>): void {
     this.#preferences = { ...this.#preferences, ...change }
     savePreferences(this.#storage, this.#preferences)
-    if (change.period) this.#view?.setPeriod(change.period)
+    if (change.period) {
+      this.#analysis.cancel()
+      this.#hasCurrentBars = false
+      this.#view?.setPeriod(change.period)
+    }
     this.#render()
   }
 
@@ -283,6 +334,7 @@ export class KabuChartElement extends HTMLElement {
     this.#lastUpdate = Date.now()
     if (this.#cover?.key === 'status.empty') this.#setCover(null)
     this.#renderQuote(bar)
+    this.#analysis.onBar()
     this.#view?.refreshCursor()
   }
 
@@ -306,7 +358,24 @@ export class KabuChartElement extends HTMLElement {
     this.dispatchEvent(new CustomEvent('kabu-issue', { detail: issue, bubbles: true, composed: true }))
   }
 
+  #reportIndicator(name: string, error: unknown): void {
+    if (this.#failedIndicators.has(name)) return
+    this.#failedIndicators = new Set([...this.#failedIndicators, name])
+    const issue = this.#issue('indicator-failed', error)
+    this.#emitIssue({ ...issue, message: `${name}: ${issue.message}` })
+  }
+
   // ---- 渲染 ----
+
+  #applyAppearance(): void {
+    const { period, mainIndicator, ichimokuParams, theme } = this.#preferences
+    this.#view?.applyStyle({
+      palette: this.#palette, period, messages: this.#messages, mainIndicator, ichimokuParams,
+      ichimokuColors: ICHIMOKU_COLORS[theme], margin: this.#margin,
+    })
+    // applyStyle 会重置最新价标签的颜色
+    this.#renderQuote()
+  }
 
   #render(): void {
     const messages = this.#messages
@@ -320,19 +389,18 @@ export class KabuChartElement extends HTMLElement {
       node.setAttribute('aria-pressed', String(id === period))
     }
     this.#titles.forEach((title, slot) => {
-      const name = subIndicators[slot] ?? ''
+      const id = subIndicators[slot]
+      const name = id === 'MARGIN' ? messages['indicator.MARGIN'] : id ?? ''
       title.textContent = `${name} ▸`
       title.setAttribute('aria-label', `${name}: ${messages['action.nextIndicator']}`)
     })
-    this.#colorButton.setAttribute('aria-label', messages['action.color'])
-    this.#themeButton.setAttribute('aria-label', messages['action.theme'])
     this.#view?.setLabel(messages['label.chart'])
-    this.#view?.applyStyle(palette, period)
+    this.#applyAppearance()
     this.#renderFullscreen()
     this.#renderLimits()
     this.#renderNotice()
     this.#setCover(this.#cover)
-    this.#renderQuote()
+    this.#analysis.render()
     this.#view?.refreshCursor()
   }
 
@@ -346,6 +414,7 @@ export class KabuChartElement extends HTMLElement {
     const info = barInfoAt(view.bars as Bar[], cursor.index, this.#floatShares)
     renderInfoPanel(this.#info, info, panelSide(cursor.x, view.width), {
       period: this.#preferences.period, precision: symbol.pricePrecision, messages: this.#messages,
+      trades: this.#analysis.tradesAt(cursor.index),
     })
   }
 
@@ -401,6 +470,7 @@ export class KabuChartElement extends HTMLElement {
 
   #placeTitles(): void {
     for (const { slot, top } of this.#view?.paneTitlePositions() ?? []) {
+      if (slot === 0) this.#analysis.detailBox.style.setProperty('--sub-top', `${top}px`)
       this.#titles[slot].style.top = `${top}px`
       this.#titles[slot].hidden = false
     }
@@ -419,8 +489,8 @@ export class KabuChartElement extends HTMLElement {
 
   readonly #onFullscreenChange = (): void => this.#renderFullscreen()
 
-  readonly #onEscape = (event: KeyboardEvent): void => {
-    if (event.key !== 'Escape') return
+  readonly #onKeyDown = (event: KeyboardEvent): void => {
+    if (this.#analysis.handleKey(event.key) || event.key !== 'Escape') return
     if (!this.#info.hidden) this.#view?.clearCursor()
     else if (this.#root.hasAttribute('data-pseudo-fullscreen')) this.#setPseudoFullscreen(false)
   }
