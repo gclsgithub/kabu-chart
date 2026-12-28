@@ -23,6 +23,10 @@ const MINUTES_PER_DAY = 330
 const RIGHT_OFFSET = 12
 /** 一目均衡表的云伸到未来，最多让出这个比例的宽度 */
 const MAX_FUTURE_RATIO = 0.3
+/** 轻点：移动和时长都不超过这个范围，超过时是拖动或长按 */
+const TAP = { distance: 6, duration: 350 }
+/** 可见范围在这段时间内还在变，说明图表在惯性滑动，轻点只是让它停下 */
+const GLIDE_GAP = 80
 /** 判断用户是否改过缩放或位置时允许的误差（像素） */
 const FIT_TOLERANCE = 0.01
 const SUB_PANE_HEIGHT = 84
@@ -69,6 +73,9 @@ export interface ChartViewEvents extends OverlayLayerEvents {
   readonly onRemoteCursor: (span: TimeSpan | null) => void
   /** 可见范围改变；由 showRange 引起的不通知 */
   readonly onVisibleRange: () => void
+  /** 返回 false 时，这次轻点另有用途（例如关闭菜单） */
+  readonly canTap: () => boolean
+  readonly onTap: (price: number) => void
   readonly onScale: (scale: PriceScale) => void
   readonly onIndicatorError: (name: string, error: unknown) => void
   /** 光标处按下 Enter */
@@ -91,6 +98,8 @@ export class ChartView {
   /** 历史加载后还要继续对齐的范围 */
   #wantedRange: { readonly range: TimeSpan; readonly pagesLeft: number } | null = null
   #isShowingRange = false
+  #lastMoveAt = -Infinity
+  #isHeld = false
   #fitted: { readonly width: number; readonly barSpace: number } | null = null
   #lastPriceColor: string | null = null
   #indicatorIds: [string | null, string | null] = [null, null]
@@ -391,6 +400,7 @@ export class ChartView {
       this.#emitCursor(x)
     })
     this.#chart.subscribeAction('onVisibleRangeChange', () => {
+      this.#trackGlide()
       this.refreshCursor()
       if (!this.#isShowingRange && !this.#wantedRange) this.events.onVisibleRange()
     })
@@ -398,11 +408,51 @@ export class ChartView {
     for (const type of ['pointerdown', 'wheel', 'keydown'] as const) {
       this.#surface.addEventListener(type, () => { this.#wantedRange = null }, { signal, passive: true, capture: true })
     }
+    this.#detectTap(signal)
     this.#chart.subscribeAction('onPaneDrag', () => this.events.onLayout())
     // KLineChart 取消光标时不发事件，下面两处负责补上
     this.#surface.addEventListener('mouseleave', () => this.clearCursor(), { signal })
     this.#detectTouchCancel(signal)
     this.#surface.addEventListener('keydown', (event) => this.#onKey(event), { signal })
+  }
+
+  /** 只记录拖动和随后的惯性移动。改变尺寸、收到新 K 线等引起的移动不算，否则会漏掉紧接着的轻点。 */
+  #trackGlide(): void {
+    const now = performance.now()
+    if (this.#isHeld || now - this.#lastMoveAt <= GLIDE_GAP) this.#lastMoveAt = now
+  }
+
+  /** 用 pointer 事件，因为 KLineChart 会阻止触摸产生 click。 */
+  #detectTap(signal: AbortSignal): void {
+    let start: { readonly x: number; readonly y: number; readonly time: number } | null = null
+    this.#surface.addEventListener('pointerdown', ({ clientX: x, clientY: y, isPrimary, button }) => {
+      // 画线和选区间的点击由图层处理
+      const time = performance.now()
+      const isFree = this.overlays.pending === null && this.events.canTap() && time - this.#lastMoveAt > GLIDE_GAP
+      start = isPrimary && button === 0 && isFree ? { x, y, time } : null
+      this.#isHeld = true
+    }, { signal, capture: true, passive: true })
+    // 可能在图表外松开
+    for (const type of ['pointerup', 'pointercancel'] as const) {
+      window.addEventListener(type, () => { this.#isHeld = false }, { signal, capture: true, passive: true })
+    }
+    this.#surface.addEventListener('pointercancel', () => { start = null }, { signal })
+    this.#surface.addEventListener('pointerup', ({ clientX, clientY }) => {
+      const from = start
+      start = null
+      if (!from || performance.now() - from.time > TAP.duration) return
+      if (Math.hypot(clientX - from.x, clientY - from.y) > TAP.distance) return
+      const box = this.#surface.getBoundingClientRect()
+      const [x, y] = [from.x - box.left, from.y - box.top]
+      const size = this.#chart.getSize(CANDLE_PANE, 'main')
+      if (!size || x > size.width || y > size.height) return
+      const [point] = this.#chart.convertFromPixel([{ x, y }], { paneId: CANDLE_PANE }) as Array<{ value?: number }>
+      const price = point?.value
+      if (price === undefined) return
+      // KLineChart 在这之后才通知点中了画线或买卖点，那样的点击不用来选价格
+      const clicks = this.overlays.clicks
+      setTimeout(() => { if (!signal.aborted && this.overlays.clicks === clicks) this.events.onTap(price) })
+    }, { signal })
   }
 
   /** 点空白处时，KLineChart 在 touchstart 内取消光标。前后事件计数不变即为已取消。 */

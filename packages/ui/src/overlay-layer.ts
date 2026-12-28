@@ -27,11 +27,14 @@ export class OverlayLayer {
   #picked: readonly DrawingPoint[] = []
   #groups: readonly TradeGroup[] = []
   #selectedId: string | null = null
+  /** 用户点中画线或买卖点的次数 */
+  #clicks = 0
   /** 程序自己增删图层时不触发用户事件 */
   #isSilent = false
 
   constructor(private readonly chart: Chart, private readonly events: OverlayLayerEvents) {}
 
+  get clicks(): number { return this.#clicks }
   get pending(): 'drawing' | 'range' | null { return this.#pending }
 
   startDrawing(tool: DrawingTool): void {
@@ -112,7 +115,7 @@ export class OverlayLayer {
       return bar ? [{
         name: TRADE_OVERLAY, groupId: TRADE_GROUP, lock: true, extendData: markOf(group),
         points: [{ timestamp: bar.timestamp, value: group.side === 'buy' ? bar.low : bar.high }],
-        onClick: (event: OverlayEvent<unknown>) => this.#openTrade(event),
+        onClick: (event: OverlayEvent<unknown>) => { this.#clicks += 1; this.#openTrade(event) },
       }] : []
     }))
   }
@@ -144,7 +147,7 @@ export class OverlayLayer {
       onPressedMoving: ({ overlay, figure }) => this.#keepWithinBars(overlay.points, figure?.type !== 'circle'),
       onPressedMoveEnd: () => this.#emitDrawings(),
       // 不用 onSelected：KLineChart 只在换了图形时才触发，关闭面板后再点同一条线没有反应
-      onClick: ({ overlay }) => { if (this.#pending === null) this.#select(overlay.id) },
+      onClick: ({ overlay }) => { this.#clicks += 1; if (this.#pending === null) this.#select(overlay.id) },
       // 点另一条线时，旧线的取消选中发生在新线的点击之后
       onDeselected: ({ overlay }) => { if (overlay.id === this.#selectedId) this.#select(null) },
       onRemoved: ({ overlay }) => {

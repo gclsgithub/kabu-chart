@@ -4,10 +4,10 @@ import {
   type Bar, type ChartDataAdapter, type ChartIssue, type FloatShares, type IssueCode, type MarginBalance, type PeriodId, type Preferences,
   type SymbolMeta, type Trade,
 } from '@kabu-chart/core'
-import { findRuleTableProblems, priceLimitsFor, selectRuleTable, tokyoDate, type RuleTable } from '@kabu-chart/rules-jp'
+import { findRuleTableProblems, priceLimitsFor, selectRuleTable, tokyoDate, type RuleTable, type PriceLimits } from '@kabu-chart/rules-jp'
 import { Analysis } from './analysis'
 import { ChartView, type CursorPosition } from './chart-view'
-import { button, element } from './dom'
+import { applyStyles, button, element } from './dom'
 import { ExtensionRegistry, type ChartExtension, type ExtensionState, type SharedSettings } from './extensions'
 import { formatClock, formatPrice, formatRate, formatSigned, isIntraday } from './format'
 import { MESSAGES, periodKey, resolveLocale, type MessageKey } from './i18n'
@@ -53,6 +53,8 @@ export class KabuChartElement extends HTMLElement {
   #symbolRequest = new AbortController()
   #lastUpdate: number | null = null
   #isInterrupted = false
+  /** 中断后已重新订阅，但还没收到推送 */
+  #isResubscribed = false
   #retryHistory: (() => void) | null = null
   #cover: Cover = null
   #resize: ResizeObserver | null = null
@@ -102,12 +104,14 @@ export class KabuChartElement extends HTMLElement {
     element('div', { class: 'header' }, this.#name, this.#quote, this.#analysis.toolsButton, this.#fullscreenButton),
     this.#toolbar, this.#extensions.statusArea, this.#notice,
     element('div', { class: 'plot' },
-      element('div', { class: 'stage' }, this.#canvas, ...this.#titles, this.#info, this.#analysis.detailBox, this.#coverBox),
+      element('div', { class: 'stage' }, this.#canvas, this.#extensions.layerArea, ...this.#titles, this.#info, this.#analysis.detailBox, this.#coverBox),
       this.#extensions.sideArea, this.#analysis.menuNode))
 
   constructor() {
     super()
-    this.attachShadow({ mode: 'open' }).append(element('style', {}, STYLES), this.#root)
+    const shadow = this.attachShadow({ mode: 'open' })
+    applyStyles(shadow, STYLES)
+    shadow.append(this.#root)
     for (const period of PERIODS) {
       this.#toolbar.append(button({ 'data-period': period }, '', () => this.#selectPeriod(period)))
     }
@@ -128,6 +132,7 @@ export class KabuChartElement extends HTMLElement {
       return problems.length === 0
     })
     this.#renderLimits()
+    this.#extensions.emit('onState', this.#extensionState)
   }
 
   /** 全部品种的成交记录。只显示代码与当前品种相同的部分。 */
@@ -197,8 +202,13 @@ export class KabuChartElement extends HTMLElement {
     const { period, theme, colorScheme } = this.#preferences
     return {
       period, theme, colorScheme, symbol: this.#symbol, bars: this.#currentBars, floatShares: this.#floatShares,
+      ruleTable: this.#ruleTable, priceLimits: this.#priceLimits, streamStatus: this.#isInterrupted ? 'interrupted' : 'live',
       palette: this.#palette, locale: resolveLocale(this.getAttribute('locale')),
     }
+  }
+  get #ruleTable(): RuleTable | null { return selectRuleTable(this.#ruleTables, tokyoDate(Date.now())) }
+  get #priceLimits(): PriceLimits | null {
+    return this.#symbol && priceLimitsFor(this.#ruleTable, this.#symbol.basePrice, this.#symbol.priceLimits)
   }
   get #messages(): Record<MessageKey, string> { return MESSAGES[resolveLocale(this.getAttribute('locale'))] }
   get #currentBars(): readonly Bar[] { return this.#hasCurrentBars ? (this.#view?.bars as Bar[] | undefined) ?? [] : [] }
@@ -220,6 +230,8 @@ export class KabuChartElement extends HTMLElement {
         const range = this.#hasCurrentBars ? view.visibleRange : null
         if (range) this.#extensions.emit('onRange', range)
       },
+      canTap: () => !this.#analysis.isMenuOpen,
+      onTap: (price) => this.#extensions.emit('onTap', price),
       onScale: (scale) => this.#extensions.emit('onDraw', scale),
       onIndicatorError: (name, error) => this.#reportIndicator(name, error),
       onPick: (point) => this.#analysis.pick(point),
@@ -275,7 +287,7 @@ export class KabuChartElement extends HTMLElement {
     return createKLineLoader(feed, (ticker) => (ticker === this.#symbol?.code ? this.#preferences.period : null), {
       onLoading: () => {
         this.#hasCurrentBars = false
-        this.#resetStream()
+        this.#renewStream()
         this.#setCover({ key: 'status.loading' })
       },
       onLoaded: (isEmpty) => {
@@ -304,7 +316,9 @@ export class KabuChartElement extends HTMLElement {
       onBar: (bar) => this.#onBar(bar),
       onStatus: (status) => {
         this.#isInterrupted = status === 'interrupted'
+        this.#isResubscribed = false
         this.#renderNotice()
+        this.#extensions.emit('onState', this.#extensionState)
       },
     })
   }
@@ -317,7 +331,7 @@ export class KabuChartElement extends HTMLElement {
     const code = this.getAttribute('symbol')
     const adapter = this.#adapter
     this.#clearSymbol(code ?? '')
-    this.#resetStream()
+    this.#renewStream()
     if (!code || !adapter) return this.#setCover({ key: 'status.empty' })
     this.#setCover({ key: 'status.loading' })
     try {
@@ -404,11 +418,23 @@ export class KabuChartElement extends HTMLElement {
     // KLineChart 会忽略早于最后一根的推送，报价也要一致
     if (bar.timestamp < (this.#view?.bars.at(-1)?.timestamp ?? 0)) return
     this.#lastUpdate = Date.now()
+    if (this.#isInterrupted && this.#isResubscribed) {
+      this.#isInterrupted = false
+      this.#renderNotice()
+      this.#extensions.emit('onState', this.#extensionState)
+    }
     if (this.#cover?.key === 'status.empty') this.#setCover(null)
     this.#renderQuote(bar)
     this.#analysis.onBar()
     this.#extensions.emit('onBar', bar)
     this.#view?.refreshCursor()
+  }
+
+  /** 换周期或品种后重新订阅。行情可能仍未恢复，所以保留中断状态，直到收到 live 或新的推送。 */
+  #renewStream(): void {
+    this.#isResubscribed = true
+    this.#retryHistory = null
+    this.#renderNotice()
   }
 
   #resetStream(): void {
@@ -513,11 +539,8 @@ export class KabuChartElement extends HTMLElement {
 
   /** 涨跌停只对当天有意义，所以只画在分时和分钟图上。 */
   #renderLimits(): void {
-    const symbol = this.#symbol
     const messages = this.#messages
-    const isVisible = symbol !== null && isIntraday(this.#preferences.period)
-    const table = selectRuleTable(this.#ruleTables, tokyoDate(Date.now()))
-    const limits = isVisible ? priceLimitsFor(table, symbol.basePrice, symbol.priceLimits) : null
+    const limits = isIntraday(this.#preferences.period) ? this.#priceLimits : null
     this.#view?.setLimits(limits, { upper: messages['limit.upper'], lower: messages['limit.lower'] }, this.#palette)
   }
 

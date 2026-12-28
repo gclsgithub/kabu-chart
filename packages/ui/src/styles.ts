@@ -27,6 +27,7 @@ button:focus-visible, .canvas:has(:focus-visible) { outline: 2px solid var(--tex
 .strip { border-bottom: 1px solid var(--line); }
 .side:empty, .strip:empty { display: none; }
 .canvas { position: absolute; inset: 0; z-index: 0; }
+.layers, .layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .pane-title { position: absolute; left: 0; width: 72px; text-align: left; padding-left: 8px; display: flex; align-items: flex-start;
   padding-top: 4px; font-size: 12px; font-weight: 600; }
 .info { position: absolute; top: 4px; margin: 0; padding: 6px 8px; display: grid; grid-template-columns: auto auto; gap: 1px 10px;

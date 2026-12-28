@@ -95,6 +95,7 @@ export class Analysis {
   /** 组件接入页面时调用，返回的函数在移除时调用。 */
   watchPeers(): () => void { return watchDrawings(this.#onPeerDrawings) }
 
+  get isMenuOpen(): boolean { return this.#isMenuOpen }
   get menuNode(): HTMLElement { return this.#menu.node }
 
   set trades(input: readonly Trade[]) {

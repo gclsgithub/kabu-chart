@@ -130,3 +130,12 @@ test('压力模式使用 5000 根 K 线和 3 个副图', async ({ page }) => {
   await page.locator('#benchmark').click()
   await expect(page.locator('#result')).toHaveText(/^5000 bars, 3 sub-panes: [\d.]+ fps, p95 [\d.]+ ms/, { timeout: 10_000 })
 })
+
+test('网站的内容安全策略禁止内联样式时，图表仍正常显示', async ({ page }) => {
+  await page.route((url) => url.pathname === '/', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': "style-src 'self'" } })
+  })
+  await page.goto('/')
+  await expect(page.locator('kabu-chart .root').first()).toHaveCSS('display', 'flex')
+})

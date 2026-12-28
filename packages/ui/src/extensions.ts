@@ -1,4 +1,5 @@
-import type { Bar, ChartIssue, FloatShares, Preferences, SymbolMeta } from '@kabu-chart/core'
+import type { Bar, ChartIssue, FloatShares, Preferences, StreamStatus, SymbolMeta } from '@kabu-chart/core'
+import type { PriceLimits, RuleTable } from '@kabu-chart/rules-jp'
 import { element } from './dom'
 import type { Locale } from './i18n'
 import type { Palette } from './theme'
@@ -16,6 +17,11 @@ export interface ExtensionState extends SharedSettings {
   /** 当前品种和周期已加载的 K 线；加载中为空数组 */
   readonly bars: readonly Bar[]
   readonly floatShares: readonly FloatShares[]
+  /** 今天有效的规则表；没有传入时为 null */
+  readonly ruleTable: RuleTable | null
+  /** 当日涨跌停价格；无法确定时为 null */
+  readonly priceLimits: PriceLimits | null
+  readonly streamStatus: StreamStatus
   readonly palette: Palette
   readonly locale: Locale
 }
@@ -23,6 +29,7 @@ export interface ExtensionState extends SharedSettings {
 /** 主图最近一次绘制时的价格刻度 */
 export interface PriceScale {
   readonly toY: (price: number) => number
+  readonly toPrice: (y: number) => number
   readonly height: number
 }
 
@@ -38,6 +45,8 @@ export interface ExtensionHost {
   readonly sidePanel: HTMLElement
   /** 图表上方的一行，放入内容后才占位置 */
   readonly statusBar: HTMLElement
+  /** 盖在图表上的透明层，左上角与主图对齐。默认不接收点击，需要点击的元素自己设置 pointer-events。 */
+  readonly layer: HTMLElement
   getState(): ExtensionState
   getRange(): TimeSpan | null
   loadDailyBars(maxCount: number, signal: AbortSignal): Promise<readonly Bar[]>
@@ -60,6 +69,8 @@ export interface ExtensionHandlers {
   readonly onRange?: (range: TimeSpan) => void
   /** 用户在这个图表里改了设置 */
   readonly onSettings?: (change: Partial<SharedSettings>) => void
+  /** 用户轻点了主图上的某个价格。拖动、长按和画线时不通知。 */
+  readonly onTap?: (price: number) => void
   readonly onDraw?: (scale: PriceScale) => void
   readonly onDetach?: () => void
 }
@@ -68,13 +79,14 @@ export interface ChartExtension {
   attach(host: ExtensionHost): ExtensionHandlers
 }
 
-type HostCore = Omit<ExtensionHost, 'sidePanel' | 'statusBar' | 'setMenuItem'>
+type HostCore = Omit<ExtensionHost, 'sidePanel' | 'statusBar' | 'layer' | 'setMenuItem'>
 type EventName = Exclude<keyof ExtensionHandlers, 'onDetach'>
 
 interface Entry {
   readonly extension: ChartExtension
   readonly sidePanel: HTMLElement
   readonly statusBar: HTMLElement
+  readonly layer: HTMLElement
   handlers: ExtensionHandlers
   menuItem: MenuItem | null
 }
@@ -83,6 +95,7 @@ interface Entry {
 export class ExtensionRegistry {
   readonly sideArea = element('div', { class: 'sides' })
   readonly statusArea = element('div', { class: 'strips' })
+  readonly layerArea = element('div', { class: 'layers' })
   #entries: readonly Entry[] = []
 
   constructor(
@@ -98,14 +111,16 @@ export class ExtensionRegistry {
     const entry: Entry = {
       extension, handlers: {}, menuItem: null,
       sidePanel: element('div', { class: 'side' }), statusBar: element('div', { class: 'strip' }),
+      layer: element('div', { class: 'layer' }),
     }
     this.#entries = [...this.#entries, entry]
     this.sideArea.append(entry.sidePanel)
     this.statusArea.append(entry.statusBar)
+    this.layerArea.append(entry.layer)
     this.#guard(entry, () => {
       // 纯 JavaScript 的扩展可能没有返回值
       const handlers = extension.attach({
-        ...this.core, sidePanel: entry.sidePanel, statusBar: entry.statusBar,
+        ...this.core, sidePanel: entry.sidePanel, statusBar: entry.statusBar, layer: entry.layer,
         setMenuItem: (item) => {
           entry.menuItem = item && { ...item, onSelect: () => this.#guard(entry, item.onSelect) }
           this.onMenuChange()
@@ -137,6 +152,7 @@ export class ExtensionRegistry {
     this.#entries = this.#entries.filter((item) => item !== entry)
     entry.sidePanel.remove()
     entry.statusBar.remove()
+    entry.layer.remove()
     try {
       entry.handlers.onDetach?.()
     } catch (error) {

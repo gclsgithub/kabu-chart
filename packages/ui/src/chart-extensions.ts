@@ -90,7 +90,7 @@ function registerScaleProbe(): void {
     figures: [],
     calc: () => [],
     draw: guardDraw(({ indicator, yAxis, bounding }) => {
-      indicator.extendData.onDraw({ toY: (price) => yAxis.convertToPixel(price), height: bounding.height })
+      indicator.extendData.onDraw({ toY: (price) => yAxis.convertToPixel(price), toPrice: (y) => yAxis.convertFromPixel(y), height: bounding.height })
       return true
     }),
     createTooltipDataSource: () => ({ name: '', calcParamsText: '', features: [], legends: [] }),
