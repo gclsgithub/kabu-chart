@@ -9,6 +9,8 @@ export interface Palette {
   readonly muted: string
   readonly line: string
   readonly surface: string
+  /** 画线和区间 */
+  readonly accent: string
 }
 
 const HUES = {
@@ -17,8 +19,8 @@ const HUES = {
 } as const
 
 const SURFACES = {
-  light: { flat: '#5c6470', text: '#1b2028', muted: '#5c6470', line: '#e3e6ea', surface: '#ffffff' },
-  dark: { flat: '#a3acb9', text: '#eef1f5', muted: '#a3acb9', line: '#2b323c', surface: '#12161c' },
+  light: { flat: '#5c6470', text: '#1b2028', muted: '#5c6470', line: '#e3e6ea', surface: '#ffffff', accent: '#0b7285' },
+  dark: { flat: '#a3acb9', text: '#eef1f5', muted: '#a3acb9', line: '#2b323c', surface: '#12161c', accent: '#4dd0e1' },
 } as const
 
 export function paletteFor(scheme: ColorScheme, theme: Theme): Palette {
@@ -31,11 +33,17 @@ export function paletteFor(scheme: ColorScheme, theme: Theme): Palette {
   return { ...SURFACES[theme], ...direction }
 }
 
+/** 一目均衡表五条线的颜色，顺序为转换、基准、先行 1、先行 2、迟行 */
+export const ICHIMOKU_COLORS: Record<Theme, readonly string[]> = {
+  light: ['#b35c00', '#5b3fd1', '#0a7d4b', '#a8326e', '#5c6470'],
+  dark: ['#ffb454', '#a99bff', '#3ecf8e', '#ff8ac0', '#a3acb9'],
+}
+
 /** 副图标题由我们的按钮代替，图例要让出按钮宽度。 */
 const TITLE_BUTTON_WIDTH = 72
 
 export function chartStyles(palette: Palette, isTimeline: boolean): DeepPartial<Styles> {
-  const { up, down, flat, text, muted, line, surface } = palette
+  const { up, down, flat, text, muted, line, surface, accent } = palette
   const candle = { upColor: up, downColor: down, noChangeColor: flat }
   const axis = { axisLine: { color: line }, tickLine: { color: line }, tickText: { color: muted } }
   const crosshair = { line: { color: muted }, text: { color: surface, backgroundColor: text, borderColor: text } }
@@ -65,5 +73,10 @@ export function chartStyles(palette: Palette, isTimeline: boolean): DeepPartial<
     yAxis: axis,
     separator: { color: line },
     crosshair: { horizontal: crosshair, vertical: crosshair },
+    overlay: {
+      line: { color: accent },
+      point: { color: accent, borderColor: accent, activeColor: accent, activeBorderColor: accent },
+      text: { color: surface, backgroundColor: accent, borderColor: accent },
+    },
   }
 }

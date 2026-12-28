@@ -14,6 +14,11 @@ export const isIntraday = (period: PeriodId): boolean => !['1d', '1w', '1M'].inc
 export const formatTime = (timestamp: number, period: PeriodId): string =>
   (isIntraday(period) ? dateTimeFormat : dateFormat).format(timestamp)
 
+const tradeTimeFormat = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+})
+export const formatTradeTime = (timestamp: number): string => tradeTimeFormat.format(timestamp)
+
 export const formatClock = (timestamp: number): string => clockFormat.format(timestamp)
 
 export function formatPrice(value: number | null, precision: number): string {
@@ -34,3 +39,6 @@ export function formatRate(value: number | null, signed = false): string {
 }
 
 export const formatVolume = (value: number): string => value.toLocaleString('en-US', { maximumFractionDigits: 0 })
+
+const compactFormat = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 })
+export const formatCompact = (value: number): string => compactFormat.format(value)
