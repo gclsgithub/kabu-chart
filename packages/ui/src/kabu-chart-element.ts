@@ -1,0 +1,401 @@
+import {
+  BarFeed, barInfoAt, COLOR_SCHEMES, findSymbolProblem, loadPreferences, nextSubIndicator, PERIODS, savePreferences, SUB_INDICATORS, THEMES,
+  type Bar, type ChartDataAdapter, type ChartIssue, type FloatShares, type IssueCode, type PeriodId, type Preferences, type SymbolMeta,
+} from '@kabu-chart/core'
+import { priceLimitsFor, selectRuleTable, tokyoDate, type RuleTable } from '@kabu-chart/rules-jp'
+import { ChartView, type CursorPosition } from './chart-view'
+import { button, element } from './dom'
+import { formatClock, formatPrice, formatRate, formatSigned, isIntraday } from './format'
+import { MESSAGES, periodKey, resolveLocale, type MessageKey } from './i18n'
+import { directionOf, panelSide, renderInfoPanel } from './info-panel'
+import { createKLineLoader } from './kline-loader'
+import { paletteVariables, STYLES } from './styles'
+import { paletteFor, type Palette } from './theme'
+
+type Cover = { readonly key: MessageKey; readonly retry?: () => void } | null
+
+const following = <T,>(options: readonly T[], current: T): T =>
+  options[(options.indexOf(current) + 1) % options.length] ?? current
+
+function browserStorage(): Storage | null {
+  try {
+    return window.localStorage
+  } catch {
+    return null
+  }
+}
+
+/**
+ * <kabu-chart symbol="..." locale="ja|zh|en" persist="off" extra-indicator="KDJ">
+ * extra-indicator 是第三个固定副图，在连接到页面前设置。
+ * 事件：kabu-issue（detail: ChartIssue）、kabu-period-change（detail: PeriodId）
+ */
+export class KabuChartElement extends HTMLElement {
+  static readonly observedAttributes = ['symbol', 'locale']
+
+  #adapter: ChartDataAdapter | null = null
+  #ruleTables: readonly RuleTable[] = []
+  #preferences: Preferences = loadPreferences(null)
+  #view: ChartView | null = null
+  #feed: BarFeed | null = null
+  #symbol: SymbolMeta | null = null
+  #floatShares: readonly FloatShares[] = []
+  #symbolRequest = new AbortController()
+  #lastUpdate: number | null = null
+  #isInterrupted = false
+  #retryHistory: (() => void) | null = null
+  #cover: Cover = null
+  #resize: ResizeObserver | null = null
+
+  readonly #name = element('span', { class: 'name' })
+  readonly #quote = element('span', { class: 'quote', 'data-testid': 'quote' })
+  readonly #colorButton = button({ 'data-testid': 'color' }, '◐', () =>
+    this.#update({ colorScheme: following(COLOR_SCHEMES, this.#preferences.colorScheme) }))
+  readonly #themeButton = button({ 'data-testid': 'theme' }, '☾', () =>
+    this.#update({ theme: following(THEMES, this.#preferences.theme) }))
+  readonly #fullscreenButton = button({ 'data-testid': 'fullscreen' }, '⛶', () => void this.#toggleFullscreen())
+  readonly #toolbar = element('div', { class: 'toolbar', role: 'group' })
+  readonly #notice = element('div', { class: 'notice', role: 'status', hidden: '' })
+  readonly #canvas = element('div', { class: 'canvas' })
+  readonly #titles = [this.#createTitle(0), this.#createTitle(1)] as const
+  readonly #info = element('dl', { class: 'info', 'data-testid': 'info', hidden: '' })
+  readonly #coverBox = element('div', { class: 'cover', role: 'status', hidden: '' })
+  readonly #root = element('div', { class: 'root' },
+    element('div', { class: 'header' }, this.#name, this.#quote, this.#colorButton, this.#themeButton, this.#fullscreenButton),
+    this.#toolbar, this.#notice,
+    element('div', { class: 'plot' }, this.#canvas, ...this.#titles, this.#info, this.#coverBox))
+
+  constructor() {
+    super()
+    this.attachShadow({ mode: 'open' }).append(element('style', {}, STYLES), this.#root)
+    for (const period of PERIODS) {
+      this.#toolbar.append(button({ 'data-period': period }, '', () => this.#selectPeriod(period)))
+    }
+  }
+
+  get adapter(): ChartDataAdapter | null { return this.#adapter }
+  set adapter(adapter: ChartDataAdapter | null) {
+    this.#adapter = adapter
+    if (this.isConnected) this.#start()
+  }
+
+  /** 已核对的呼値/制限値幅表。不传时只显示适配器提供的涨跌停价格。 */
+  set ruleTables(tables: readonly RuleTable[]) {
+    this.#ruleTables = tables
+    this.#renderLimits()
+  }
+
+  connectedCallback(): void {
+    this.#preferences = loadPreferences(this.#storage)
+    this.#render()
+    if (this.#adapter) this.#start()
+    this.addEventListener('keydown', this.#onEscape)
+    document.addEventListener('fullscreenchange', this.#onFullscreenChange)
+  }
+
+  disconnectedCallback(): void {
+    this.removeEventListener('keydown', this.#onEscape)
+    document.removeEventListener('fullscreenchange', this.#onFullscreenChange)
+    this.#stop()
+  }
+
+  attributeChangedCallback(name: string, previous: string | null, value: string | null): void {
+    if (previous === value || !this.#view) return
+    if (name === 'locale') this.#render()
+    else void this.#loadSymbol()
+  }
+
+  get #storage(): Storage | null { return this.getAttribute('persist') === 'off' ? null : browserStorage() }
+  get #messages(): Record<MessageKey, string> { return MESSAGES[resolveLocale(this.getAttribute('locale'))] }
+  get #palette(): Palette { return paletteFor(this.#preferences.colorScheme, this.#preferences.theme) }
+
+  #start(): void {
+    this.#stop()
+    const adapter = this.#adapter
+    if (!adapter) return
+    const feed = new BarFeed(adapter, (issue) => this.#emitIssue(issue))
+    const view = new ChartView(this.#canvas, {
+      onCursor: (cursor) => this.#renderInfo(cursor),
+      onLayout: () => this.#placeTitles(),
+    })
+    this.#feed = feed
+    this.#view = view
+    view.setPeriod(this.#preferences.period)
+    view.setSubIndicator(0, this.#preferences.subIndicators[0])
+    view.setSubIndicator(1, this.#preferences.subIndicators[1])
+    const extra = SUB_INDICATORS.find((name) => name === this.getAttribute('extra-indicator'))
+    if (extra) view.addFixedIndicator(extra)
+    view.setLoader(this.#createLoader(feed))
+    this.#resize = new ResizeObserver(() => requestAnimationFrame(() => this.#placeTitles()))
+    this.#resize.observe(this.#canvas)
+    this.#render()
+    void this.#loadSymbol()
+  }
+
+  #stop(): void {
+    this.#symbolRequest.abort()
+    this.#resize?.disconnect()
+    this.#feed?.close()
+    this.#view?.destroy()
+    this.#feed = null
+    this.#view = null
+    this.#symbol = null
+  }
+
+  #createLoader(feed: BarFeed) {
+    return createKLineLoader(feed, () => this.#preferences.period, {
+      onLoading: () => {
+        this.#resetStream()
+        this.#setCover({ key: 'status.loading' })
+      },
+      onLoaded: (isEmpty) => {
+        this.#lastUpdate = Date.now()
+        this.#view?.fitInitialRange()
+        this.#setCover(isEmpty ? { key: 'status.empty' } : null)
+        this.#renderQuote()
+        this.#renderLimits()
+      },
+      onLoadFailed: (error, retry) => this.#fail('load-failed', error, retry),
+      onHistoryFailed: (error, retry) => {
+        this.#emitIssue(this.#issue('history-failed', error))
+        this.#retryHistory = retry
+        this.#renderNotice()
+      },
+      onHistoryLoaded: () => {
+        this.#retryHistory = null
+        this.#renderNotice()
+        this.#view?.refreshCursor()
+      },
+      onBar: (bar) => this.#onBar(bar),
+      onStatus: (status) => {
+        this.#isInterrupted = status === 'interrupted'
+        this.#renderNotice()
+      },
+    })
+  }
+
+  async #loadSymbol(): Promise<void> {
+    this.#symbolRequest.abort()
+    this.#feed?.close()
+    const request = new AbortController()
+    this.#symbolRequest = request
+    const code = this.getAttribute('symbol')
+    const adapter = this.#adapter
+    if (!code || !adapter) return this.#setCover({ key: 'status.empty' })
+    this.#setCover({ key: 'status.loading' })
+    try {
+      const symbol = await adapter.getSymbol(code, request.signal)
+      if (request.signal.aborted) return
+      const problem = findSymbolProblem(symbol)
+      if (problem) return this.#fail('invalid-symbol', new Error(problem), () => void this.#loadSymbol())
+      this.#symbol = symbol
+      this.#floatShares = []
+      this.#name.textContent = `${symbol.name} ${symbol.code}`
+      this.#quote.textContent = ''
+      this.#view?.setSymbol(symbol)
+      void this.#loadFloatShares(adapter, code, request.signal)
+    } catch (error) {
+      if (!request.signal.aborted) this.#fail('symbol-failed', error, () => void this.#loadSymbol())
+    }
+  }
+
+  async #loadFloatShares(adapter: ChartDataAdapter, code: string, signal: AbortSignal): Promise<void> {
+    try {
+      const shares = await adapter.getFloatShares?.(code, signal)
+      if (signal.aborted || !shares) return
+      this.#floatShares = shares
+      this.#view?.refreshCursor()
+    } catch (error) {
+      if (!signal.aborted) this.#emitIssue(this.#issue('optional-data-failed', error))
+    }
+  }
+
+  #selectPeriod(period: PeriodId): void {
+    if (period === this.#preferences.period) return
+    this.#update({ period })
+    this.dispatchEvent(new CustomEvent('kabu-period-change', { detail: period, bubbles: true, composed: true }))
+  }
+
+  #update(change: Partial<Preferences>): void {
+    this.#preferences = { ...this.#preferences, ...change }
+    savePreferences(this.#storage, this.#preferences)
+    if (change.period) this.#view?.setPeriod(change.period)
+    this.#render()
+  }
+
+  #createTitle(slot: 0 | 1): HTMLButtonElement {
+    return button({ class: 'pane-title', 'data-testid': `sub-${slot}`, hidden: '' }, '', () => {
+      const [first, second] = this.#preferences.subIndicators
+      const next = nextSubIndicator(slot === 0 ? first : second)
+      this.#update({ subIndicators: slot === 0 ? [next, second] : [first, next] })
+      this.#view?.setSubIndicator(slot, next)
+    })
+  }
+
+  #onBar(bar: Bar): void {
+    this.#lastUpdate = Date.now()
+    if (this.#cover?.key === 'status.empty') this.#setCover(null)
+    this.#renderQuote(bar)
+    this.#view?.refreshCursor()
+  }
+
+  #resetStream(): void {
+    this.#isInterrupted = false
+    this.#retryHistory = null
+    this.#renderNotice()
+  }
+
+  #issue(code: IssueCode, cause: unknown): ChartIssue {
+    return { code, message: cause instanceof Error ? cause.message : String(cause), cause }
+  }
+
+  #fail(code: IssueCode, error: unknown, retry: () => void): void {
+    this.#emitIssue(this.#issue(code, error))
+    this.#setCover({ key: 'status.loadFailed', retry })
+  }
+
+  #emitIssue(issue: ChartIssue): void {
+    this.dispatchEvent(new CustomEvent('kabu-issue', { detail: issue, bubbles: true, composed: true }))
+  }
+
+  // ---- 渲染 ----
+
+  #render(): void {
+    const messages = this.#messages
+    const palette = this.#palette
+    const { period, subIndicators } = this.#preferences
+    this.#root.style.cssText = paletteVariables(palette)
+    this.#toolbar.setAttribute('aria-label', messages['label.periods'])
+    for (const node of this.#toolbar.querySelectorAll<HTMLButtonElement>('[data-period]')) {
+      const id = node.dataset.period as PeriodId
+      node.textContent = messages[periodKey(id)]
+      node.setAttribute('aria-pressed', String(id === period))
+    }
+    this.#titles.forEach((title, slot) => {
+      const name = subIndicators[slot] ?? ''
+      title.textContent = `${name} ▸`
+      title.setAttribute('aria-label', `${name}: ${messages['action.nextIndicator']}`)
+    })
+    this.#colorButton.setAttribute('aria-label', messages['action.color'])
+    this.#themeButton.setAttribute('aria-label', messages['action.theme'])
+    this.#view?.setLabel(messages['label.chart'])
+    this.#view?.applyStyle(palette, period)
+    this.#renderFullscreen()
+    this.#renderLimits()
+    this.#renderNotice()
+    this.#setCover(this.#cover)
+    this.#renderQuote()
+    this.#view?.refreshCursor()
+  }
+
+  #renderInfo(cursor: CursorPosition | null): void {
+    const view = this.#view
+    const symbol = this.#symbol
+    if (!view || !symbol || !cursor) {
+      this.#info.hidden = true
+      return
+    }
+    const info = barInfoAt(view.bars as Bar[], cursor.index, this.#floatShares)
+    renderInfoPanel(this.#info, info, panelSide(cursor.x, view.width), {
+      period: this.#preferences.period, precision: symbol.pricePrecision, messages: this.#messages,
+    })
+  }
+
+  #renderQuote(bar?: Bar): void {
+    const symbol = this.#symbol
+    const close = (bar ?? this.#view?.bars.at(-1))?.close
+    if (!symbol || close === undefined) return
+    const change = close - symbol.basePrice
+    this.#quote.dataset.direction = directionOf(change)
+    this.#quote.textContent =
+      `${formatPrice(close, symbol.pricePrecision)} ${formatSigned(change, symbol.pricePrecision)} (${formatRate(change / symbol.basePrice, true)})`
+  }
+
+  /** 涨跌停只对当天有意义，所以只画在分时和分钟图上。 */
+  #renderLimits(): void {
+    const symbol = this.#symbol
+    const messages = this.#messages
+    const isVisible = symbol !== null && isIntraday(this.#preferences.period)
+    const table = selectRuleTable(this.#ruleTables, tokyoDate(Date.now()))
+    const limits = isVisible ? priceLimitsFor(table, symbol.basePrice, symbol.priceLimits) : null
+    this.#view?.setLimits(limits, { upper: messages['limit.upper'], lower: messages['limit.lower'] }, this.#palette)
+  }
+
+  #renderNotice(): void {
+    const messages = this.#messages
+    const retry = this.#retryHistory
+    this.#notice.hidden = !this.#isInterrupted && !retry
+    if (this.#isInterrupted) {
+      const time = this.#lastUpdate === null ? '' : formatClock(this.#lastUpdate)
+      this.#notice.replaceChildren(`${messages['status.interrupted']} ${time}`)
+    } else if (retry) {
+      this.#notice.replaceChildren(messages['status.historyFailed'], button({ class: 'retry' }, messages['action.retry'], () => {
+        this.#retryHistory = null
+        this.#renderNotice()
+        retry()
+      }))
+    }
+  }
+
+  #setCover(cover: Cover): void {
+    this.#cover = cover
+    this.#coverBox.hidden = cover === null
+    if (!cover) return
+    const { retry } = cover
+    const messages = this.#messages
+    this.#coverBox.replaceChildren(
+      messages[cover.key],
+      ...(retry ? [button({ class: 'retry' }, messages['action.retry'], retry)] : []),
+    )
+  }
+
+  #placeTitles(): void {
+    for (const { slot, top } of this.#view?.paneTitlePositions() ?? []) {
+      this.#titles[slot].style.top = `${top}px`
+      this.#titles[slot].hidden = false
+    }
+  }
+
+  // ---- 全屏 ----
+
+  get #isFullscreen(): boolean {
+    return document.fullscreenElement === this || this.#root.hasAttribute('data-pseudo-fullscreen')
+  }
+
+  readonly #onFullscreenChange = (): void => this.#renderFullscreen()
+
+  readonly #onEscape = (event: KeyboardEvent): void => {
+    if (event.key !== 'Escape') return
+    if (!this.#info.hidden) this.#view?.clearCursor()
+    else if (this.#root.hasAttribute('data-pseudo-fullscreen')) this.#setPseudoFullscreen(false)
+  }
+
+  async #toggleFullscreen(): Promise<void> {
+    if (document.fullscreenElement === this) return document.exitFullscreen()
+    if (this.#isFullscreen) return this.#setPseudoFullscreen(false)
+    try {
+      await this.requestFullscreen()
+    } catch {
+      // iPhone 等不支持元素全屏的环境，改为铺满网页
+      return this.#setPseudoFullscreen(true)
+    }
+    const orientation = screen.orientation as ScreenOrientation & { lock?: (type: string) => Promise<void> }
+    // 桌面和 iOS 不支持锁定方向，此时保持当前方向即可
+    await orientation.lock?.('landscape').catch(() => undefined)
+  }
+
+  #setPseudoFullscreen(isOn: boolean): void {
+    this.#root.toggleAttribute('data-pseudo-fullscreen', isOn)
+    this.style.contain = isOn ? 'none' : ''
+    this.#renderFullscreen()
+  }
+
+  #renderFullscreen(): void {
+    const key = this.#isFullscreen ? 'action.exitFullscreen' : 'action.fullscreen'
+    this.#fullscreenButton.setAttribute('aria-label', this.#messages[key])
+  }
+}
+
+export function defineKabuChart(tag = 'kabu-chart'): void {
+  if (!customElements.get(tag)) customElements.define(tag, KabuChartElement)
+}
