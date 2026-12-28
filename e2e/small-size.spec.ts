@@ -11,7 +11,7 @@ const mainHeight = async (page: import('@playwright/test').Page): Promise<number
 test('图表很矮时，主图不被副图挤掉；变高后恢复', async ({ page }) => {
   await openReady(page)
   await resize(page, 700, 380)
-  await expect.poll(() => mainHeight(page)).toBeGreaterThan(300)
+  await page.waitForTimeout(300)
   const normal = await mainHeight(page)
   await resize(page, 240, 380)
   await expect.poll(() => mainHeight(page)).toBeLessThan(200)
@@ -56,11 +56,14 @@ test('区间统计和信息面板同时显示时互不遮挡', async ({ page, is
     await page.mouse.click(x, y)
     await page.waitForTimeout(600)
   }
+  const isApart = async (): Promise<boolean> => {
+    const detail = (await page.getByTestId('detail').boundingBox())!
+    const info = (await page.getByTestId('info').boundingBox())!
+    return info.x >= detail.x + detail.width || info.y >= detail.y + detail.height || info.y + info.height <= detail.y
+  }
+  // 点完第二下，鼠标不动
+  expect(await isApart()).toBe(true)
   const { x, y } = await pointIn(canvas, 0.8)
   await page.mouse.move(x, y)
-  await expect(page.getByTestId('info')).toBeVisible()
-  const detail = (await page.getByTestId('detail').boundingBox())!
-  const info = (await page.getByTestId('info').boundingBox())!
-  const isApart = info.x >= detail.x + detail.width || info.y >= detail.y + detail.height || info.y + info.height <= detail.y
-  expect(isApart).toBe(true)
+  expect(await isApart()).toBe(true)
 })

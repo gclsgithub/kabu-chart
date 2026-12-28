@@ -248,8 +248,11 @@ export class KabuChartElement extends HTMLElement {
     this.#resize = new ResizeObserver(() => requestAnimationFrame(() => {
       this.#view?.refitAfterResize()
       this.#placeTitles()
+      this.#fitInfo()
     }))
     this.#resize.observe(this.#canvas)
+    // 明细打开或关闭时，信息面板要让开或回到原位
+    this.#resize.observe(this.#analysis.detailBox)
     void this.#loadSymbol()
   }
 
@@ -517,6 +520,10 @@ export class KabuChartElement extends HTMLElement {
       period: this.#preferences.period, precision: symbol.pricePrecision, messages: this.#messages,
       trades: this.#analysis.tradesAt(cursor.index),
     })
+    this.#fitInfo()
+  }
+
+  #fitInfo(): void {
     fitInfoPanel(this.#info, this.#analysis.detailBox, this.#canvas.clientHeight)
   }
 
