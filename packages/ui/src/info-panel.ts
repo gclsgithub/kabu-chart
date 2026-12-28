@@ -21,7 +21,7 @@ export function directionOf(change: number | null): Direction {
 export function infoRows(info: BarInfo, { period, precision, messages, trades = [] }: InfoContext) {
   const direction = directionOf(info.change)
   const price = (value: number | null): string => formatPrice(value, precision)
-  const rows: { label: string; value: string; direction?: Direction }[] = [
+  const rows: { label: string; value: string; direction?: Direction; isAverage?: boolean }[] = [
     { label: messages['info.date'], value: formatTime(info.timestamp, period) },
     { label: messages['info.open'], value: price(info.open) },
     { label: messages['info.high'], value: price(info.high) },
@@ -35,7 +35,7 @@ export function infoRows(info: BarInfo, { period, precision, messages, trades = 
     { label: messages['info.volume'], value: formatVolume(info.volume) },
     { label: messages['info.turnover'], value: formatRate(info.turnoverRate) },
     ...info.averages.map(({ period: days, value }) => ({
-      label: `MA${days}`, value: formatPrice(value, Math.max(precision, 1)),
+      label: `MA${days}`, isAverage: true, value: formatPrice(value, Math.max(precision, 1)),
     })),
     ...trades.map(({ side, quantity, averagePrice }) => ({
       label: messages[`trade.${side}`], value: `${formatVolume(quantity)} @ ${formatPrice(averagePrice, Math.max(precision, 1))}`,
@@ -52,9 +52,25 @@ export function renderInfoPanel(panel: HTMLElement, info: BarInfo | null, side: 
   if (!info) return
   panel.dataset.side = side
   panel.replaceChildren(
-    ...infoRows(info, context).flatMap(({ label, value, direction }) => [
-      element('dt', {}, label),
-      element('dd', direction ? { 'data-direction': direction } : {}, value),
-    ]),
+    ...infoRows(info, context).flatMap(({ label, value, direction, isAverage }) => {
+      const attributes: Record<string, string> = isAverage ? { class: 'average' } : {}
+      return [
+        element('dt', attributes, label),
+        element('dd', direction ? { ...attributes, 'data-direction': direction } : attributes, value),
+      ]
+    }),
   )
+}
+
+const PANEL_MARGIN = 4
+
+/** 放不下时省略均线，图例里有同样的数值；与左下角的明细重叠时移到它旁边。 */
+export function fitInfoPanel(panel: HTMLElement, detail: HTMLElement, height: number): void {
+  panel.removeAttribute('data-compact')
+  panel.style.removeProperty('left')
+  if (panel.hidden) return
+  const bottom = (): number => panel.offsetTop + panel.offsetHeight
+  if (bottom() > height - PANEL_MARGIN) panel.setAttribute('data-compact', '')
+  if (panel.dataset.side !== 'left' || detail.hidden || bottom() <= detail.offsetTop) return
+  panel.style.left = `${detail.offsetLeft + detail.offsetWidth + PANEL_MARGIN}px`
 }

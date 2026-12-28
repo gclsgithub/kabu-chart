@@ -29,7 +29,9 @@ const TAP = { distance: 6, duration: 350 }
 const GLIDE_GAP = 80
 /** 判断用户是否改过缩放或位置时允许的误差（像素） */
 const FIT_TOLERANCE = 0.01
-const SUB_PANE_HEIGHT = 84
+/** 副图高度：图表较矮时缩小，合计不超过总高度的 maxRatio，把空间留给主图 */
+const SUB_PANE = { min: 40, max: 84, maxRatio: 0.4 }
+const FIXED_PANE = 'kabu_sub_fixed'
 /** 为显示指定时间段，最多连续加载多少页历史 */
 const MAX_RANGE_PAGES = 10
 /** 副图顶部留给图例的比例，避免文字压住图形 */
@@ -104,6 +106,8 @@ export class ChartView {
   #fitted: { readonly width: number; readonly barSpace: number } | null = null
   #lastPriceColor: string | null = null
   #indicatorIds: [string | null, string | null] = [null, null]
+  #hasFixedPane = false
+  #subPaneHeight: number | null = null
   #paneIds: [string, string] = ['kabu_sub_0', 'kabu_sub_1']
 
   constructor(private readonly container: HTMLElement, private readonly events: ChartViewEvents) {
@@ -170,6 +174,7 @@ export class ChartView {
 
   /** 宽度改变后重新显示分时全天。用户缩放或拖动过时，只避免留下空白。 */
   refitAfterResize(): void {
+    this.#fitSubPanes()
     const fitted = this.#fitted
     if (!fitted || this.#candleWidth === fitted.width) return
     const isUntouched =
@@ -293,7 +298,7 @@ export class ChartView {
     // 先加后删，避免面板被移除后重建而闪烁
     this.#indicatorIds[slot] = this.#chart.createIndicator({ ...options, paneId }, true)
     if (previous) this.#chart.removeIndicator({ id: previous })
-    this.#chart.setPaneOptions({ id: paneId, height: SUB_PANE_HEIGHT })
+    if (!previous) this.#fitSubPanes(true)
     this.#chart.overrideYAxis({ paneId, gap: SUB_PANE_GAP })
     this.events.onLayout()
   }
@@ -305,15 +310,30 @@ export class ChartView {
     this.#subIndicators[slot] = null
     this.#indicatorIds[slot] = null
     this.#chart.removeIndicator({ id })
+    this.#fitSubPanes()
     this.events.onLayout()
   }
 
   /** 在两个可切换副图之外，再加一个固定副图。 */
   addFixedIndicator(name: SubIndicator): void {
-    const paneId = 'kabu_sub_fixed'
+    const paneId = FIXED_PANE
+    this.#hasFixedPane = true
     this.#chart.createIndicator({ name, paneId }, true)
-    this.#chart.setPaneOptions({ id: paneId, height: SUB_PANE_HEIGHT })
+    this.#fitSubPanes(true)
     this.#chart.overrideYAxis({ paneId, gap: SUB_PANE_GAP })
+  }
+
+  /** 应有的高度没变时不改，保留用户拖动过的高度。 */
+  #fitSubPanes(isForced = false): void {
+    const ids = [...this.#paneIds.filter((_, slot) => this.#indicatorIds[slot]), ...(this.#hasFixedPane ? [FIXED_PANE] : [])]
+    if (ids.length === 0 || this.container.clientHeight === 0) return
+    const share = Math.floor(this.container.clientHeight * SUB_PANE.maxRatio / ids.length)
+    const height = Math.min(SUB_PANE.max, Math.max(SUB_PANE.min, share))
+    if (!isForced && height === this.#subPaneHeight) return
+    this.#subPaneHeight = height
+    for (const id of ids) this.#chart.setPaneOptions({ id, height })
+    // KLineChart 在微任务里排版，排完才有新的位置
+    queueMicrotask(() => { if (!this.#abort.signal.aborted) this.events.onLayout() })
   }
 
   paneTitlePositions(): PaneTitlePosition[] {

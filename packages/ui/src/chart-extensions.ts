@@ -4,6 +4,7 @@ import { registerIchimoku } from './ichimoku-indicator'
 import { guardDraw, type IndicatorErrorSink } from './guard'
 import type { PriceScale } from './extensions'
 import { registerMargin } from './margin-indicator'
+import { visibleSessionLines, type SessionLine } from './session-lines'
 import { registerOverlays } from './overlay-templates'
 
 export const SESSION_DIVIDER = 'KABU_SESSION_DIVIDER'
@@ -30,16 +31,19 @@ export function registerChartExtensions(): void {
       const bars = chart.getDataList()
       const { from, to } = chart.getVisibleRange()
       const halfBar = chart.getBarSpace().bar / 2
-      ctx.save()
-      ctx.strokeStyle = indicator.extendData.color
-      ctx.lineWidth = 1
+      const lines: SessionLine[] = []
       for (let index = Math.max(1, from); index < to; index += 1) {
         const previous = bars[index - 1]
         const current = bars[index]
         if (!previous || !current) continue
         const boundary = sessionBoundary(previous.timestamp, current.timestamp)
         if (boundary === 'none') continue
-        const x = Math.round(xAxis.convertToPixel(index) - halfBar) + 0.5
+        lines.push({ x: Math.round(xAxis.convertToPixel(index) - halfBar) + 0.5, boundary })
+      }
+      ctx.save()
+      ctx.strokeStyle = indicator.extendData.color
+      ctx.lineWidth = 1
+      for (const { x, boundary } of visibleSessionLines(lines)) {
         ctx.setLineDash(boundary === 'lunch' ? LUNCH_DASH : [])
         ctx.beginPath()
         ctx.moveTo(x, 0)

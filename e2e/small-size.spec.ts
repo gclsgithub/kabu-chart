@@ -1,0 +1,66 @@
+import { expect, test } from '@playwright/test'
+import { infoValue, openReady, pointIn } from './helpers'
+
+const resize = (page: import('@playwright/test').Page, height: number, width = 440): Promise<void> =>
+  page.locator('kabu-chart').evaluate((node, size) => { Object.assign((node as HTMLElement).style, { flex: 'none', minHeight: '0', height: `${size.height}px`, width: `${size.width}px` }) }, { height, width })
+
+/** 主图高度等于第一个副图标题的位置 */
+const mainHeight = async (page: import('@playwright/test').Page): Promise<number> =>
+  (await page.locator('.pane-title').first().boundingBox())!.y - (await page.locator('.canvas').boundingBox())!.y
+
+test('图表很矮时，主图不被副图挤掉；变高后恢复', async ({ page }) => {
+  await openReady(page)
+  await resize(page, 700, 380)
+  await expect.poll(() => mainHeight(page)).toBeGreaterThan(300)
+  const normal = await mainHeight(page)
+  await resize(page, 240, 380)
+  await expect.poll(() => mainHeight(page)).toBeLessThan(200)
+  expect(await mainHeight(page)).toBeGreaterThan(90)
+  await resize(page, 700, 380)
+  await expect.poll(() => mainHeight(page)).toBe(normal)
+})
+
+test('图表很矮时，周期按钮保持完整，菜单里的每一项都点得到', async ({ page }) => {
+  await openReady(page)
+  await resize(page, 200, 380)
+  const toolbar = (await page.locator('.toolbar').boundingBox())!
+  expect(toolbar.height).toBeGreaterThanOrEqual(44)
+  await page.getByTestId('tools').click()
+  await page.locator('[data-key="theme"]').click()
+  await expect(page.getByTestId('menu')).toBeVisible()
+})
+
+test('图表较矮时，信息面板不被截断', async ({ page, isMobile }) => {
+  test.skip(isMobile, '悬停')
+  const canvas = await openReady(page)
+  await resize(page, 330)
+  await page.waitForTimeout(200)
+  const point = await pointIn(canvas, 0.3)
+  await page.mouse.move(point.x, point.y)
+  await expect(infoValue(page, '出来高')).toBeVisible()
+  const info = (await page.getByTestId('info').boundingBox())!
+  const plot = (await canvas.boundingBox())!
+  expect(info.y + info.height).toBeLessThanOrEqual(plot.y + plot.height)
+})
+
+test('区间统计和信息面板同时显示时互不遮挡', async ({ page, isMobile }) => {
+  test.skip(isMobile, '悬停')
+  const canvas = await openReady(page)
+  await resize(page, 560, 900)
+  await page.waitForTimeout(200)
+  await page.getByTestId('tools').click()
+  await page.locator('[data-key="range"]').click()
+  for (const ratio of [0.4, 0.7]) {
+    const { x, y } = await pointIn(canvas, ratio)
+    await page.mouse.move(x, y)
+    await page.mouse.click(x, y)
+    await page.waitForTimeout(600)
+  }
+  const { x, y } = await pointIn(canvas, 0.8)
+  await page.mouse.move(x, y)
+  await expect(page.getByTestId('info')).toBeVisible()
+  const detail = (await page.getByTestId('detail').boundingBox())!
+  const info = (await page.getByTestId('info').boundingBox())!
+  const isApart = info.x >= detail.x + detail.width || info.y >= detail.y + detail.height || info.y + info.height <= detail.y
+  expect(isApart).toBe(true)
+})

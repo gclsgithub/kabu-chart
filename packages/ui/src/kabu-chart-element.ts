@@ -11,7 +11,7 @@ import { applyStyles, button, element } from './dom'
 import { ExtensionRegistry, type ChartExtension, type ExtensionState, type SharedSettings } from './extensions'
 import { formatClock, formatPrice, formatRate, formatSigned, isIntraday } from './format'
 import { MESSAGES, periodKey, resolveLocale, type MessageKey } from './i18n'
-import { directionOf, panelSide, renderInfoPanel } from './info-panel'
+import { directionOf, fitInfoPanel, panelSide, renderInfoPanel } from './info-panel'
 import { createKLineLoader } from './kline-loader'
 import { paletteVariables, STYLES } from './styles'
 import { ICHIMOKU_COLORS, paletteFor, type Palette } from './theme'
@@ -246,8 +246,8 @@ export class KabuChartElement extends HTMLElement {
     if (extra) view.addFixedIndicator(extra)
     view.setLoader(this.#createLoader(feed))
     this.#resize = new ResizeObserver(() => requestAnimationFrame(() => {
-      this.#placeTitles()
       this.#view?.refitAfterResize()
+      this.#placeTitles()
     }))
     this.#resize.observe(this.#canvas)
     void this.#loadSymbol()
@@ -517,6 +517,7 @@ export class KabuChartElement extends HTMLElement {
       period: this.#preferences.period, precision: symbol.pricePrecision, messages: this.#messages,
       trades: this.#analysis.tradesAt(cursor.index),
     })
+    fitInfoPanel(this.#info, this.#analysis.detailBox, this.#canvas.clientHeight)
   }
 
   #renderQuote(bar?: Bar): void {
