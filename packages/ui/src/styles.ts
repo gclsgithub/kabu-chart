@@ -20,7 +20,12 @@ button:focus-visible, .canvas:has(:focus-visible) { outline: 2px solid var(--tex
 .toolbar { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: none; }
 .toolbar button { flex: 1 0 44px; max-width: 72px; color: var(--muted); white-space: nowrap; }
 .toolbar button[aria-pressed="true"] { color: var(--text); font-weight: 700; box-shadow: inset 0 -2px var(--text); }
-.plot { position: relative; flex: 1; min-height: 0; }
+.plot { position: relative; flex: 1; min-height: 0; display: flex; container-type: inline-size; }
+.stage { position: relative; flex: 1; min-width: 0; }
+.sides { display: flex; }
+.side { border-left: 1px solid var(--line); }
+.strip { border-bottom: 1px solid var(--line); }
+.side:empty, .strip:empty { display: none; }
 .canvas { position: absolute; inset: 0; z-index: 0; }
 .pane-title { position: absolute; left: 0; width: 72px; text-align: left; padding-left: 8px; display: flex; align-items: flex-start;
   padding-top: 4px; font-size: 12px; font-weight: 600; }

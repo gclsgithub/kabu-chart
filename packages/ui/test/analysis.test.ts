@@ -28,7 +28,7 @@ function setup(visibleBars: readonly Bar[] = bars) {
   const analysis = new Analysis({
     context: () => ({
       overlays: overlays as unknown as OverlayLayer, bars: state.bars, preferences: state.preferences, messages: MESSAGES.zh,
-      palette: paletteFor('red-blue', 'light'), storage,
+      palette: paletteFor('red-blue', 'light'), storage, menuItems: [],
       symbol: { code: 'A', name: 'A', market: 'M', tickClass: 'standard', pricePrecision: 0, basePrice: 100, adjusted: true },
     }),
     update: (change: Partial<Preferences>) => { state.preferences = { ...state.preferences, ...change } },

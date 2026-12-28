@@ -3,6 +3,7 @@ import {
   type DrawingTool, type IchimokuParams, type MainIndicator, type Preferences,
 } from '@kabu-chart/core'
 import { button, element } from './dom'
+import type { MenuItem } from './extensions'
 import type { MessageKey } from './i18n'
 
 export interface ToolsMenuEvents {
@@ -28,7 +29,7 @@ export class ToolsMenu {
     for (const input of this.#params) input.addEventListener('change', () => this.#commitParams())
   }
 
-  render(messages: Record<MessageKey, string>, { mainIndicator, ichimokuParams }: Pick<Preferences, 'mainIndicator' | 'ichimokuParams'>, hasDrawings: boolean): void {
+  render(messages: Record<MessageKey, string>, { mainIndicator, ichimokuParams }: Pick<Preferences, 'mainIndicator' | 'ichimokuParams'>, hasDrawings: boolean, items: readonly MenuItem[] = []): void {
     const action = (key: MessageKey, onClick: () => void, attributes: Record<string, string> = {}): HTMLButtonElement =>
       button(attributes, messages[key], onClick)
     const focused = this.#focusedKey()
@@ -41,7 +42,7 @@ export class ToolsMenu {
       const isConfirmed = this.#isConfirmingClear
       this.#isConfirmingClear = !isConfirmed
       if (isConfirmed) this.events.onClearDrawings()
-      else this.render(messages, { mainIndicator, ichimokuParams }, hasDrawings)
+      else this.render(messages, { mainIndicator, ichimokuParams }, hasDrawings, items)
     }, { 'data-key': 'clear' })
     clear.disabled = !hasDrawings
     this.node.replaceChildren(
@@ -53,6 +54,8 @@ export class ToolsMenu {
       action('action.range', this.events.onRange, { 'data-key': 'range' }),
       ...DRAWING_TOOLS.map((tool) => action(`draw.${tool}`, () => this.events.onDraw(tool), { 'data-key': tool })),
       clear,
+      ...items.map(({ key, label, isPressed, onSelect }) =>
+        button({ 'data-key': `extension-${key}`, 'aria-pressed': String(isPressed) }, label, onSelect)),
       action('action.color', this.events.onColor, { 'data-key': 'color', 'data-testid': 'color' }),
       action('action.theme', this.events.onTheme, { 'data-key': 'theme', 'data-testid': 'theme' }),
     )

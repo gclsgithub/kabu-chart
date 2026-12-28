@@ -1,5 +1,5 @@
 import {
-  BarFeed, barInfoAt, COLOR_SCHEMES, findFloatSharesProblem, findMarginProblem, findSymbolProblem, loadPreferences, nextSubIndicator, PERIODS,
+  BarFeed, barEnd, barInfoAt, COLOR_SCHEMES, findFloatSharesProblem, findMarginProblem, findSymbolProblem, loadDailyBars, loadPreferences, nextSubIndicator, PERIODS,
   savePreferences, SUB_INDICATORS, THEMES,
   type Bar, type ChartDataAdapter, type ChartIssue, type FloatShares, type IssueCode, type MarginBalance, type PeriodId, type Preferences,
   type SymbolMeta, type Trade,
@@ -8,6 +8,7 @@ import { findRuleTableProblems, priceLimitsFor, selectRuleTable, tokyoDate, type
 import { Analysis } from './analysis'
 import { ChartView, type CursorPosition } from './chart-view'
 import { button, element } from './dom'
+import { ExtensionRegistry, type ChartExtension, type ExtensionState, type SharedSettings } from './extensions'
 import { formatClock, formatPrice, formatRate, formatSigned, isIntraday } from './format'
 import { MESSAGES, periodKey, resolveLocale, type MessageKey } from './i18n'
 import { directionOf, panelSide, renderInfoPanel } from './info-panel'
@@ -29,12 +30,13 @@ function browserStorage(): Storage | null {
 }
 
 /**
- * <kabu-chart symbol="..." locale="ja|zh|en" persist="off" extra-indicator="KDJ">
- * extra-indicator 是第三个固定副图，在连接到页面前设置。
+ * <kabu-chart symbol="..." locale="ja|zh|en" persist="off" extra-indicator="KDJ" sub-panes="0|1|2" settings-key="..." default-period="1d">
+ * extra-indicator 是第三个固定副图。settings-key 让同一页面的多个图表分别保存设置。
+ * extra-indicator、settings-key 和 default-period 在连接到页面前设置。
  * 事件：kabu-issue（detail: ChartIssue）、kabu-period-change（detail: PeriodId）
  */
 export class KabuChartElement extends HTMLElement {
-  static readonly observedAttributes = ['symbol', 'locale']
+  static readonly observedAttributes = ['symbol', 'locale', 'sub-panes']
 
   #adapter: ChartDataAdapter | null = null
   #ruleTables: readonly RuleTable[] = []
@@ -57,10 +59,29 @@ export class KabuChartElement extends HTMLElement {
 
   readonly #name = element('span', { class: 'name' })
   readonly #quote = element('span', { class: 'quote', 'data-testid': 'quote' })
+  readonly #extensions = new ExtensionRegistry(
+    {
+      getState: () => this.#extensionState,
+      getRange: () => (this.#hasCurrentBars ? this.#view?.visibleRange ?? null : null),
+      loadDailyBars: async (maxCount, signal) => {
+        const code = this.#symbol?.code
+        if (!this.#adapter || !code) return []
+        return loadDailyBars(this.#adapter, code, maxCount, signal, (problems) =>
+          this.#emitIssue({ code: 'invalid-bar', message: problems.join('；') }))
+      },
+      setCursor: (span) => { if (this.#hasCurrentBars) this.#view?.setRemoteCursor(span) },
+      showRange: (range) => { if (this.#hasCurrentBars) this.#view?.showRange(range) },
+      setSettings: (change) => this.#update(change, false),
+    },
+    () => this.#analysis.renderMenu(),
+    (issue) => this.#emitIssue(issue),
+  )
+  #unwatchPeers: (() => void) | null = null
   readonly #analysis = new Analysis({
     context: () => ({
       overlays: this.#view?.overlays ?? null, symbol: this.#symbol, bars: this.#currentBars, preferences: this.#preferences,
       messages: this.#messages, palette: this.#palette, storage: this.#storage,
+      menuItems: this.#extensions.menuItems,
     }),
     update: (change) => this.#update(change),
     toggleColor: () => this.#update({ colorScheme: following(COLOR_SCHEMES, this.#preferences.colorScheme) }),
@@ -77,9 +98,10 @@ export class KabuChartElement extends HTMLElement {
   readonly #coverBox = element('div', { class: 'cover', role: 'status', hidden: '' })
   readonly #root = element('div', { class: 'root' },
     element('div', { class: 'header' }, this.#name, this.#quote, this.#analysis.toolsButton, this.#fullscreenButton),
-    this.#toolbar, this.#notice,
-    element('div', { class: 'plot' }, this.#canvas, ...this.#titles, this.#info, this.#analysis.detailBox, this.#coverBox,
-      this.#analysis.menuNode))
+    this.#toolbar, this.#extensions.statusArea, this.#notice,
+    element('div', { class: 'plot' },
+      element('div', { class: 'stage' }, this.#canvas, ...this.#titles, this.#info, this.#analysis.detailBox, this.#coverBox),
+      this.#extensions.sideArea, this.#analysis.menuNode))
 
   constructor() {
     super()
@@ -109,8 +131,16 @@ export class KabuChartElement extends HTMLElement {
   /** 全部品种的成交记录。只显示代码与当前品种相同的部分。 */
   set trades(trades: readonly Trade[]) { this.#analysis.trades = trades }
 
+  /** 加入扩展，返回移除函数。扩展在组件移出页面后仍然保留。 */
+  use(extension: ChartExtension): () => void {
+    const remove = this.#extensions.add(extension)
+    if (this.#view) this.#render()
+    return remove
+  }
+
   connectedCallback(): void {
-    this.#preferences = loadPreferences(this.#storage)
+    this.#preferences = loadPreferences(this.#storage, this.#settingsKey, this.#defaultPeriod)
+    this.#unwatchPeers = this.#analysis.watchPeers()
     this.#adoptEarlyProperties()
     this.#render()
     if (this.#adapter) this.#start()
@@ -139,6 +169,7 @@ export class KabuChartElement extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    this.#unwatchPeers?.()
     this.removeEventListener('keydown', this.#onKeyDown)
     document.removeEventListener('fullscreenchange', this.#onFullscreenChange)
     this.#stop()
@@ -147,10 +178,24 @@ export class KabuChartElement extends HTMLElement {
   attributeChangedCallback(name: string, previous: string | null, value: string | null): void {
     if (previous === value || !this.#view) return
     if (name === 'locale') this.#render()
+    else if (name === 'sub-panes') this.#start()
     else void this.#loadSymbol()
   }
 
   get #storage(): Storage | null { return this.getAttribute('persist') === 'off' ? null : browserStorage() }
+  get #settingsKey(): string { return this.getAttribute('settings-key') ?? '' }
+  get #defaultPeriod(): PeriodId | undefined { return PERIODS.find((period) => period === this.getAttribute('default-period')) }
+  get #subPaneCount(): number {
+    const count = Number(this.getAttribute('sub-panes') ?? 2)
+    return count === 0 || count === 1 ? count : 2
+  }
+  get #extensionState(): ExtensionState {
+    const { period, theme, colorScheme } = this.#preferences
+    return {
+      period, theme, colorScheme, symbol: this.#symbol, bars: this.#currentBars, floatShares: this.#floatShares,
+      palette: this.#palette, locale: resolveLocale(this.getAttribute('locale')),
+    }
+  }
   get #messages(): Record<MessageKey, string> { return MESSAGES[resolveLocale(this.getAttribute('locale'))] }
   get #currentBars(): readonly Bar[] { return this.#hasCurrentBars ? (this.#view?.bars as Bar[] | undefined) ?? [] : [] }
   get #palette(): Palette { return paletteFor(this.#preferences.colorScheme, this.#preferences.theme) }
@@ -161,8 +206,14 @@ export class KabuChartElement extends HTMLElement {
     if (!adapter) return
     const feed = new BarFeed(adapter, (issue) => this.#emitIssue(issue))
     const view = new ChartView(this.#canvas, {
-      onCursor: (cursor) => this.#renderInfo(cursor),
+      onCursor: (cursor) => this.#onCursor(cursor),
       onLayout: () => this.#placeTitles(),
+      onRemoteCursor: (span) => this.#extensions.emit('onCursor', span, true),
+      onVisibleRange: () => {
+        const range = this.#hasCurrentBars ? view.visibleRange : null
+        if (range) this.#extensions.emit('onRange', range)
+      },
+      onScale: (scale) => this.#extensions.emit('onDraw', scale),
       onIndicatorError: (name, error) => this.#reportIndicator(name, error),
       onPick: (point) => this.#analysis.pick(point),
       ...this.#analysis.overlayEvents,
@@ -171,8 +222,7 @@ export class KabuChartElement extends HTMLElement {
     this.#view = view
     view.setPeriod(this.#preferences.period)
     this.#render()
-    view.setSubIndicator(0, this.#preferences.subIndicators[0])
-    view.setSubIndicator(1, this.#preferences.subIndicators[1])
+    for (const slot of [0, 1] as const) if (slot < this.#subPaneCount) view.setSubIndicator(slot, this.#preferences.subIndicators[slot])
     const extra = SUB_INDICATORS.find((name) => name === this.getAttribute('extra-indicator'))
     if (extra) view.addFixedIndicator(extra)
     view.setLoader(this.#createLoader(feed))
@@ -211,6 +261,7 @@ export class KabuChartElement extends HTMLElement {
     this.#info.hidden = true
     this.#view?.clearCursor()
     this.#renderLimits()
+    this.#extensions.emit('onState', this.#extensionState)
   }
 
   #createLoader(feed: BarFeed) {
@@ -228,6 +279,7 @@ export class KabuChartElement extends HTMLElement {
         this.#renderQuote()
         this.#renderLimits()
         this.#analysis.refresh()
+        this.#extensions.emit('onState', this.#extensionState)
       },
       onLoadFailed: (error, retry) => this.#fail('load-failed', error, retry),
       onHistoryFailed: (error, retry) => {
@@ -239,6 +291,7 @@ export class KabuChartElement extends HTMLElement {
         this.#retryHistory = null
         this.#renderNotice()
         this.#analysis.refresh()
+        this.#view?.continueRange()
         this.#view?.refreshCursor()
       },
       onBar: (bar) => this.#onBar(bar),
@@ -272,6 +325,7 @@ export class KabuChartElement extends HTMLElement {
       this.#render()
       void this.#loadOptional(request.signal, adapter.getFloatShares?.bind(adapter), code, findFloatSharesProblem, (shares) => {
         this.#floatShares = shares
+        this.#extensions.emit('onState', this.#extensionState)
         this.#view?.refreshCursor()
       })
       void this.#loadOptional(request.signal, adapter.getMarginBalance?.bind(adapter), code, findMarginProblem, (margin) => {
@@ -308,15 +362,23 @@ export class KabuChartElement extends HTMLElement {
     this.dispatchEvent(new CustomEvent('kabu-period-change', { detail: period, bubbles: true, composed: true }))
   }
 
-  #update(change: Partial<Preferences>): void {
+  #update(change: Partial<Preferences>, isByUser = true): void {
     this.#preferences = { ...this.#preferences, ...change }
-    savePreferences(this.#storage, this.#preferences)
+    savePreferences(this.#storage, this.#preferences, this.#settingsKey)
     if (change.period) {
       this.#analysis.cancel()
       this.#hasCurrentBars = false
       this.#view?.setPeriod(change.period)
     }
     this.#render()
+    if (isByUser) this.#notifySettings(change)
+  }
+
+  #notifySettings({ period, theme, colorScheme }: Partial<Preferences>): void {
+    const shared: Partial<SharedSettings> = {
+      ...(period ? { period } : {}), ...(theme ? { theme } : {}), ...(colorScheme ? { colorScheme } : {}),
+    }
+    if (Object.keys(shared).length > 0) this.#extensions.emit('onSettings', shared)
   }
 
   #createTitle(slot: 0 | 1): HTMLButtonElement {
@@ -335,6 +397,7 @@ export class KabuChartElement extends HTMLElement {
     if (this.#cover?.key === 'status.empty') this.#setCover(null)
     this.#renderQuote(bar)
     this.#analysis.onBar()
+    this.#extensions.emit('onBar', bar)
     this.#view?.refreshCursor()
   }
 
@@ -372,6 +435,7 @@ export class KabuChartElement extends HTMLElement {
     this.#view?.applyStyle({
       palette: this.#palette, period, messages: this.#messages, mainIndicator, ichimokuParams,
       ichimokuColors: ICHIMOKU_COLORS[theme], margin: this.#margin,
+      hasExtensions: !this.#extensions.isEmpty,
     })
     // applyStyle 会重置最新价标签的颜色
     this.#renderQuote()
@@ -402,6 +466,13 @@ export class KabuChartElement extends HTMLElement {
     this.#setCover(this.#cover)
     this.#analysis.render()
     this.#view?.refreshCursor()
+    this.#extensions.emit('onState', this.#extensionState)
+  }
+
+  #onCursor(cursor: CursorPosition | null): void {
+    this.#renderInfo(cursor)
+    const bar = cursor && this.#currentBars[cursor.index]
+    this.#extensions.emit('onCursor', bar ? { start: bar.timestamp, end: barEnd(bar.timestamp, this.#preferences.period) } : null, false)
   }
 
   #renderInfo(cursor: CursorPosition | null): void {

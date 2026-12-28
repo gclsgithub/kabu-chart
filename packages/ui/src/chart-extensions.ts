@@ -1,6 +1,8 @@
 import { sessionBoundary } from '@kabu-chart/rules-jp'
 import { registerIndicator, registerOverlay } from 'klinecharts'
 import { registerIchimoku } from './ichimoku-indicator'
+import { guardDraw, type IndicatorErrorSink } from './guard'
+import type { PriceScale } from './extensions'
 import { registerMargin } from './margin-indicator'
 import { registerOverlays } from './overlay-templates'
 
@@ -15,6 +17,7 @@ export function registerChartExtensions(): void {
   if (isRegistered) return
   isRegistered = true
   registerIchimoku()
+  registerScaleProbe()
   registerMargin()
   registerOverlays()
 
@@ -72,5 +75,24 @@ export function registerChartExtensions(): void {
         },
       ]
     },
+  })
+}
+
+export const SCALE_PROBE = 'KABU_SCALE_PROBE'
+export interface ScaleProbeExtend extends IndicatorErrorSink {
+  readonly onDraw: (scale: PriceScale) => void
+}
+
+/** 自己不画任何东西，只在主图每次绘制时把价格刻度告诉扩展。 */
+function registerScaleProbe(): void {
+  registerIndicator<never, never, ScaleProbeExtend>({
+    name: SCALE_PROBE,
+    figures: [],
+    calc: () => [],
+    draw: guardDraw(({ indicator, yAxis, bounding }) => {
+      indicator.extendData.onDraw({ toY: (price) => yAxis.convertToPixel(price), height: bounding.height })
+      return true
+    }),
+    createTooltipDataSource: () => ({ name: '', calcParamsText: '', features: [], legends: [] }),
   })
 }

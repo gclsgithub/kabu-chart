@@ -1,9 +1,10 @@
 import {
-  ichimokuShift, MA_PERIODS, type DrawingPoint, type IchimokuParams, type MainIndicator, type MarginBalance, type PeriodId, type SubIndicator, type SymbolMeta,
+  barEnd, barIndexForSpan, ichimokuShift, lastIndexAtOrBefore, MA_PERIODS, type DrawingPoint, type IchimokuParams, type MainIndicator, type MarginBalance, type PeriodId, type SubIndicator, type SymbolMeta, type Bar,
 } from '@kabu-chart/core'
 import type { PriceLimits } from '@kabu-chart/rules-jp'
 import { dispose, init, type Chart, type Crosshair, type DataLoader, type KLineData, type Period } from 'klinecharts'
-import { LIMIT_LINE, registerChartExtensions, SESSION_DIVIDER } from './chart-extensions'
+import { LIMIT_LINE, registerChartExtensions, SCALE_PROBE, SESSION_DIVIDER, type ScaleProbeExtend } from './chart-extensions'
+import type { PriceScale, TimeSpan } from './extensions'
 import { isIntraday } from './format'
 import { ICHIMOKU, type IchimokuExtend } from './ichimoku-indicator'
 import type { MessageKey } from './i18n'
@@ -25,6 +26,8 @@ const MAX_FUTURE_RATIO = 0.3
 /** 判断用户是否改过缩放或位置时允许的误差（像素） */
 const FIT_TOLERANCE = 0.01
 const SUB_PANE_HEIGHT = 84
+/** 为显示指定时间段，最多连续加载多少页历史 */
+const MAX_RANGE_PAGES = 10
 /** 副图顶部留给图例的比例，避免文字压住图形 */
 const SUB_PANE_GAP = { top: 0.32, bottom: 0.04 }
 /** 减少图例数量，保证手机上不换行 */
@@ -54,12 +57,19 @@ export interface ChartAppearance {
   readonly ichimokuParams: IchimokuParams
   readonly ichimokuColors: readonly string[]
   readonly margin: readonly MarginBalance[]
+  /** 有扩展时才通知价格刻度 */
+  readonly hasExtensions: boolean
 }
 
 export interface ChartViewEvents extends OverlayLayerEvents {
   /** null 表示光标已取消 */
   readonly onCursor: (cursor: CursorPosition | null) => void
   readonly onLayout: () => void
+  /** 显示或清除了其他图表传来的光标 */
+  readonly onRemoteCursor: (span: TimeSpan | null) => void
+  /** 可见范围改变；由 showRange 引起的不通知 */
+  readonly onVisibleRange: () => void
+  readonly onScale: (scale: PriceScale) => void
   readonly onIndicatorError: (name: string, error: unknown) => void
   /** 光标处按下 Enter */
   readonly onPick: (point: DrawingPoint) => void
@@ -76,6 +86,11 @@ export class ChartView {
   #cursor: { x: number; y: number } | null = null
   #cursorEvents = 0
   #isTimeline = false
+  #period: PeriodId = '1d'
+  #remoteCursor: TimeSpan | null = null
+  /** 历史加载后还要继续对齐的范围 */
+  #wantedRange: { readonly range: TimeSpan; readonly pagesLeft: number } | null = null
+  #isShowingRange = false
   #fitted: { readonly width: number; readonly barSpace: number } | null = null
   #lastPriceColor: string | null = null
   #indicatorIds: [string | null, string | null] = [null, null]
@@ -110,6 +125,9 @@ export class ChartView {
 
   setPeriod(period: PeriodId): void {
     this.clearCursor()
+    this.#period = period
+    this.#wantedRange = null
+    this.#remoteCursor = null
     this.#isTimeline = period === 'timeline'
     this.#fitted = null
     this.#chart.setPeriod(CHART_PERIODS[period])
@@ -161,6 +179,13 @@ export class ChartView {
     if (isMainChanged && isAtLatest && !this.#isTimeline) this.#chart.setOffsetRightDistance(this.#rightOffset(this.#chart.getBarSpace().bar))
     if (isIntraday(period)) {
       this.#chart.createIndicator({ name: SESSION_DIVIDER, paneId: CANDLE_PANE, extendData: { color: palette.muted } }, true)
+    }
+    if (appearance.hasExtensions) {
+      const extendData: ScaleProbeExtend = {
+        onDraw: (scale) => this.events.onScale(scale),
+        onError: (error) => this.events.onIndicatorError(SCALE_PROBE, error),
+      }
+      this.#chart.createIndicator({ name: SCALE_PROBE, paneId: CANDLE_PANE, extendData }, true)
     }
     // 信用残的图例和颜色由 extendData 决定，需要重建
     this.#subIndicators.forEach((name, slot) => { if (name === 'MARGIN') this.setSubIndicator(slot as 0 | 1, name) })
@@ -248,6 +273,7 @@ export class ChartView {
 
   refreshCursor(): void {
     if (this.#cursor) this.#emitCursor(this.#cursor.x)
+    else if (this.#remoteCursor) this.#drawRemoteCursor()
   }
 
   clearCursor(): void {
@@ -255,6 +281,65 @@ export class ChartView {
     this.#cursor = null
     this.#chart.executeAction('onCrosshairChange', null as unknown as Crosshair)
     this.events.onCursor(null)
+  }
+
+  get visibleRange(): TimeSpan | null {
+    const { from, to } = this.#chart.getVisibleRange()
+    const first = this.bars[Math.max(0, from)]
+    const last = this.bars[Math.min(this.bars.length, to) - 1]
+    return first && last ? { start: first.timestamp, end: barEnd(last.timestamp, this.#period) } : null
+  }
+
+  /** 按时间对应显示一段范围。历史不够时继续加载，直到覆盖起点或达到上限。 */
+  showRange(range: TimeSpan): void {
+    this.#alignRange(range, MAX_RANGE_PAGES)
+  }
+
+  /** 补充历史后调用 */
+  continueRange(): void {
+    const wanted = this.#wantedRange
+    if (wanted) this.#alignRange(wanted.range, wanted.pagesLeft - 1)
+  }
+
+  #alignRange(range: TimeSpan, pagesLeft: number): void {
+    const bars = this.bars as Bar[]
+    if (bars.length === 0) return
+    const isCovered = bars[0]!.timestamp <= range.start
+    this.#wantedRange = isCovered || pagesLeft <= 0 ? null : { range, pagesLeft }
+    const first = Math.max(0, lastIndexAtOrBefore(bars, range.start))
+    const last = Math.max(first, lastIndexAtOrBefore(bars, range.end - 1))
+    const isAtLatest = last === bars.length - 1
+    const offset = isAtLatest ? RIGHT_OFFSET : 0
+    const ideal = (this.#candleWidth - offset) / (last - first + 1)
+    const barSpace = Math.min(BAR_SPACE.max, Math.max(BAR_SPACE.min, ideal))
+    this.#isShowingRange = true
+    try {
+      this.#chart.setBarSpace(barSpace)
+      this.#chart.setOffsetRightDistance(offset)
+      if (!isAtLatest) this.#chart.scrollByDistance((bars.length - 1 - last) * barSpace)
+    } finally {
+      this.#isShowingRange = false
+    }
+  }
+
+  /** 其他图表传来的光标：只显示十字线。 */
+  setRemoteCursor(span: TimeSpan | null): void {
+    if (span && this.#cursor) this.clearCursor()
+    if (!span && !this.#remoteCursor) return
+    this.#remoteCursor = span
+    this.#drawRemoteCursor()
+    this.events.onRemoteCursor(span)
+  }
+
+  #drawRemoteCursor(): void {
+    const index = this.#remoteCursor ? barIndexForSpan(this.bars as Bar[], this.#remoteCursor, this.#period) : null
+    const { from, to } = this.#chart.getVisibleRange()
+    const bar = index !== null && index >= from && index < to ? this.bars[index] : undefined
+    const point = bar
+      ? this.#chart.convertToPixel({ dataIndex: index!, value: bar.close }, { paneId: CANDLE_PANE }) as { x?: number; y?: number }
+      : null
+    this.#chart.executeAction('onCrosshairChange', (point?.x === undefined || point.y === undefined
+      ? null : { x: point.x, y: point.y, paneId: CANDLE_PANE }) as unknown as Crosshair)
   }
 
   destroy(): void {
@@ -270,10 +355,18 @@ export class ChartView {
       const { x, y } = (data ?? {}) as Partial<Crosshair>
       if (x === undefined || y === undefined) return
       this.#cursorEvents += 1
+      this.#remoteCursor = null
       this.#cursor = { x, y }
       this.#emitCursor(x)
     })
-    this.#chart.subscribeAction('onVisibleRangeChange', () => this.refreshCursor())
+    this.#chart.subscribeAction('onVisibleRangeChange', () => {
+      this.refreshCursor()
+      if (!this.#isShowingRange) this.events.onVisibleRange()
+    })
+    // 用户自己操作后，不再自动对齐到之前要求的范围
+    for (const type of ['pointerdown', 'wheel', 'keydown'] as const) {
+      this.#surface.addEventListener(type, () => { this.#wantedRange = null }, { signal, passive: true, capture: true })
+    }
     this.#chart.subscribeAction('onPaneDrag', () => this.events.onLayout())
     // KLineChart 取消光标时不发事件，下面两处负责补上
     this.#surface.addEventListener('mouseleave', () => this.clearCursor(), { signal })
@@ -342,6 +435,7 @@ export class ChartView {
     const point = this.#chart.convertToPixel({ dataIndex: index, value: close }, { paneId: CANDLE_PANE }) as { x?: number; y?: number }
     if (point.x === undefined || point.y === undefined) return
     this.#cursor = { x: point.x, y: point.y }
+    this.#remoteCursor = null
     this.#chart.executeAction('onCrosshairChange', { x: point.x, y: point.y, paneId: CANDLE_PANE })
     this.#emitCursor(point.x)
   }

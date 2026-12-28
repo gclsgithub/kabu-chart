@@ -1,9 +1,10 @@
 import {
-  groupTrades, lastIndexAtOrBefore, loadDrawings, rangeStats, saveDrawings, validateTrades,
+  groupTrades, lastIndexAtOrBefore, loadDrawings, rangeStats, saveDrawings, validateTrades, watchDrawings,
   type Bar, type ChartIssue, type Drawing, type DrawingPoint, type DrawingTool, type PreferenceStorage, type Preferences, type SymbolMeta, type Trade, type TradeGroup,
 } from '@kabu-chart/core'
 import { renderDetailPanel, type Detail } from './detail-panel'
 import { button, element } from './dom'
+import type { MenuItem } from './extensions'
 import type { MessageKey } from './i18n'
 import type { OverlayLayer, OverlayLayerEvents } from './overlay-layer'
 import type { Palette } from './theme'
@@ -18,6 +19,7 @@ export interface AnalysisContext {
   readonly messages: Record<MessageKey, string>
   readonly palette: Palette
   readonly storage: PreferenceStorage | null
+  readonly menuItems: readonly MenuItem[]
 }
 
 export interface AnalysisHost {
@@ -79,6 +81,20 @@ export class Analysis {
     })
   }
 
+  /** 同一品种的其他图表保存画线后，这里显示同样的内容。 */
+  readonly #onPeerDrawings = (code: string, drawings: readonly Drawing[]): void => {
+    const { overlays, symbol, storage } = this.host.context()
+    if (!storage || symbol?.code !== code) return
+    if (overlays?.pending === 'drawing' || this.#detail?.kind === 'drawing') this.cancel()
+    this.#drawings = drawings
+    overlays?.setDrawings(drawings)
+    overlays?.syncDrawings()
+    this.renderMenu()
+  }
+
+  /** 组件接入页面时调用，返回的函数在移除时调用。 */
+  watchPeers(): () => void { return watchDrawings(this.#onPeerDrawings) }
+
   get menuNode(): HTMLElement { return this.#menu.node }
 
   set trades(input: readonly Trade[]) {
@@ -116,7 +132,7 @@ export class Analysis {
 
   render(): void {
     this.toolsButton.setAttribute('aria-label', this.host.context().messages['action.tools'])
-    this.#renderMenu()
+    this.renderMenu()
     this.#showDetail(this.#detail)
     this.refresh()
   }
@@ -139,7 +155,7 @@ export class Analysis {
     this.#isMenuOpen = isOpen
     this.#menu.toggle(isOpen)
     this.toolsButton.setAttribute('aria-expanded', String(isOpen))
-    if (isOpen) this.#renderMenu()
+    if (isOpen) this.renderMenu()
   }
 
   /** 键盘在光标处按 Enter */
@@ -194,13 +210,13 @@ export class Analysis {
   #saveDrawings(drawings: readonly Drawing[]): void {
     const { symbol, storage } = this.host.context()
     this.#drawings = drawings
-    if (symbol) saveDrawings(storage, symbol.code, drawings)
-    this.#renderMenu()
+    if (symbol) saveDrawings(storage, symbol.code, drawings, this.#onPeerDrawings)
+    this.renderMenu()
   }
 
-  #renderMenu(): void {
-    const { messages, preferences } = this.host.context()
-    this.#menu.render(messages, preferences, this.#drawings.length > 0)
+  renderMenu(): void {
+    const { messages, preferences, menuItems } = this.host.context()
+    this.#menu.render(messages, preferences, this.#drawings.length > 0, menuItems)
   }
 
   #showDetail(detail: Detail | null): void {

@@ -33,7 +33,27 @@ chart.setAttribute('symbol', '0000')
 - 成交记录：`chart.trades = [{ id, code, timestamp, side: 'buy' | 'sell', price, quantity }]`，可包含多个品种，只显示与 `symbol` 代码相同的成交。
 - 信用残：适配器可选方法 `getMarginBalance(code, signal)`，返回 `[{ date, long, short }]`。`date` 是申込日（`YYYY-MM-DD`），单位为股。
 - 画线按品种保存在浏览器的 `localStorage`，`persist="off"` 时不保存。
+- 同一页面放多个图表时，用 `settings-key` 分别保存设置，用 `default-period` 指定首次周期，用 `sub-panes`（`0`、`1`、`2`）减少副图。同一品种的画线在各图表间保持一致。
 - 涨跌停价格由 `getSymbol` 的 `priceLimits` 提供，或通过 `chart.ruleTables` 传入已核对的规则表。
+
+## 扩展
+
+`chart.use(extension)` 加入扩展，返回移除函数。扩展可以读取当前品种、K 线和可见时间，在图表上方或右侧放内容，在工具菜单加一项，也可以设置光标、时间范围和周期。
+
+```ts
+import type { ChartExtension } from '@kabu-chart/ui'
+
+const lastClose: ChartExtension = {
+  attach: (host) => ({
+    onState: ({ bars }) => { host.statusBar.textContent = String(bars.at(-1)?.close ?? '') },
+  }),
+}
+const remove = chart.use(lastClose)
+```
+
+- 光标和时间范围都用 `{ start, end }`（UTC 毫秒，不含 `end`）表示，可以对应到不同周期。
+- `host.setCursor`、`host.showRange`、`host.setSettings` 引起的变化不会当成用户操作再次通知：光标带 `isRemote` 标记，其余两项不通知。
+- 扩展抛出错误时会被移除，并发出代码为 `extension-failed` 的 `kabu-issue` 事件，图表继续工作。
 
 ## 检查
 
