@@ -1,0 +1,62 @@
+import { PERIODS, type PeriodId } from './types'
+
+export const SUB_INDICATORS = ['VOL', 'MACD', 'KDJ', 'RSI', 'WR', 'OBV'] as const
+export type SubIndicator = (typeof SUB_INDICATORS)[number]
+export const COLOR_SCHEMES = ['red-blue', 'red-green', 'green-red'] as const
+export type ColorScheme = (typeof COLOR_SCHEMES)[number]
+export const THEMES = ['light', 'dark'] as const
+export type Theme = (typeof THEMES)[number]
+
+export interface Preferences {
+  readonly period: PeriodId
+  readonly subIndicators: readonly [SubIndicator, SubIndicator]
+  readonly colorScheme: ColorScheme
+  readonly theme: Theme
+}
+
+export const DEFAULT_PREFERENCES: Preferences = {
+  period: '1d',
+  subIndicators: ['VOL', 'MACD'],
+  colorScheme: 'red-blue',
+  theme: 'light',
+}
+
+export type PreferenceStorage = Pick<Storage, 'getItem' | 'setItem'>
+const STORAGE_KEY = 'kabu-chart:preferences'
+
+function pick<T extends string>(options: readonly T[], value: unknown, fallback: T): T {
+  return options.find((option) => option === value) ?? fallback
+}
+
+/** 存储不可用或内容损坏时返回默认值，不影响看图。 */
+export function loadPreferences(storage: PreferenceStorage | null): Preferences {
+  try {
+    const saved = JSON.parse(storage?.getItem(STORAGE_KEY) ?? '{}') as Record<string, unknown> | null
+    const subs = Array.isArray(saved?.subIndicators) ? saved.subIndicators : []
+    const [first, second] = DEFAULT_PREFERENCES.subIndicators
+    return {
+      period: pick(PERIODS, saved?.period, DEFAULT_PREFERENCES.period),
+      subIndicators: [pick(SUB_INDICATORS, subs[0], first), pick(SUB_INDICATORS, subs[1], second)],
+      colorScheme: pick(COLOR_SCHEMES, saved?.colorScheme, DEFAULT_PREFERENCES.colorScheme),
+      theme: pick(THEMES, saved?.theme, DEFAULT_PREFERENCES.theme),
+    }
+  } catch {
+    return DEFAULT_PREFERENCES
+  }
+}
+
+/** 返回是否保存成功。隐私模式或空间不足时为 false。 */
+export function savePreferences(storage: PreferenceStorage | null, preferences: Preferences): boolean {
+  if (!storage) return false
+  try {
+    storage.setItem(STORAGE_KEY, JSON.stringify(preferences))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function nextSubIndicator(current: SubIndicator): SubIndicator {
+  const index = SUB_INDICATORS.indexOf(current)
+  return SUB_INDICATORS[(index + 1) % SUB_INDICATORS.length] ?? 'VOL'
+}
