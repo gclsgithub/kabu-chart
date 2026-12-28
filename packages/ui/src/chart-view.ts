@@ -25,7 +25,7 @@ const RIGHT_OFFSET = 12
 const MAX_FUTURE_RATIO = 0.3
 /** 轻点：移动和时长都不超过这个范围，超过时是拖动或长按 */
 const TAP = { distance: 6, duration: 350 }
-/** 可见范围在这段时间内还在变，说明图表在惯性滑动，轻点只是让它停下 */
+/** 这段时间内还在滚动，说明图表在惯性滑动，轻点只是让它停下 */
 const GLIDE_GAP = 80
 /** 判断用户是否改过缩放或位置时允许的误差（像素） */
 const FIT_TOLERANCE = 0.01
@@ -99,7 +99,8 @@ export class ChartView {
   #wantedRange: { readonly range: TimeSpan; readonly pagesLeft: number } | null = null
   #isShowingRange = false
   #lastMoveAt = -Infinity
-  #isHeld = false
+  /** 程序自己滚动图表，不是用户滑动 */
+  #isOwnScroll = false
   #fitted: { readonly width: number; readonly barSpace: number } | null = null
   #lastPriceColor: string | null = null
   #indicatorIds: [string | null, string | null] = [null, null]
@@ -355,7 +356,7 @@ export class ChartView {
     try {
       this.#chart.setBarSpace(barSpace)
       this.#chart.setOffsetRightDistance(offset)
-      if (!isAtLatest) this.#chart.scrollByDistance((bars.length - 1 - last) * barSpace)
+      if (!isAtLatest) this.#scrollBy((bars.length - 1 - last) * barSpace)
     } finally {
       this.#isShowingRange = false
     }
@@ -399,8 +400,9 @@ export class ChartView {
       this.#cursor = { x, y }
       this.#emitCursor(x)
     })
+    // 每移动一个像素都会触发，直到惯性滑动停下。改变尺寸和收到新 K 线不会触发
+    this.#chart.subscribeAction('onScroll', () => { if (!this.#isOwnScroll) this.#lastMoveAt = performance.now() })
     this.#chart.subscribeAction('onVisibleRangeChange', () => {
-      this.#trackGlide()
       this.refreshCursor()
       if (!this.#isShowingRange && !this.#wantedRange) this.events.onVisibleRange()
     })
@@ -416,12 +418,6 @@ export class ChartView {
     this.#surface.addEventListener('keydown', (event) => this.#onKey(event), { signal })
   }
 
-  /** 只记录拖动和随后的惯性移动。改变尺寸、收到新 K 线等引起的移动不算，否则会漏掉紧接着的轻点。 */
-  #trackGlide(): void {
-    const now = performance.now()
-    if (this.#isHeld || now - this.#lastMoveAt <= GLIDE_GAP) this.#lastMoveAt = now
-  }
-
   /** 用 pointer 事件，因为 KLineChart 会阻止触摸产生 click。 */
   #detectTap(signal: AbortSignal): void {
     let start: { readonly x: number; readonly y: number; readonly time: number } | null = null
@@ -430,12 +426,7 @@ export class ChartView {
       const time = performance.now()
       const isFree = this.overlays.pending === null && this.events.canTap() && time - this.#lastMoveAt > GLIDE_GAP
       start = isPrimary && button === 0 && isFree ? { x, y, time } : null
-      this.#isHeld = true
     }, { signal, capture: true, passive: true })
-    // 可能在图表外松开
-    for (const type of ['pointerup', 'pointercancel'] as const) {
-      window.addEventListener(type, () => { this.#isHeld = false }, { signal, capture: true, passive: true })
-    }
     this.#surface.addEventListener('pointercancel', () => { start = null }, { signal })
     this.#surface.addEventListener('pointerup', ({ clientX, clientY }) => {
       const from = start
@@ -521,10 +512,15 @@ export class ChartView {
     this.#emitCursor(point.x)
   }
 
+  #scrollBy(distance: number): void {
+    this.#isOwnScroll = true
+    try { this.#chart.scrollByDistance(distance) } finally { this.#isOwnScroll = false }
+  }
+
   #scrollIntoView(index: number): void {
     const { realFrom, realTo } = this.#chart.getVisibleRange()
     const barWidth = this.#chart.getBarSpace().bar
-    if (index <= realFrom + 1) this.#chart.scrollByDistance((realFrom + 2 - index) * barWidth)
-    else if (index >= realTo - 1) this.#chart.scrollByDistance(-(index - realTo + 2) * barWidth)
+    if (index <= realFrom + 1) this.#scrollBy((realFrom + 2 - index) * barWidth)
+    else if (index >= realTo - 1) this.#scrollBy(-(index - realTo + 2) * barWidth)
   }
 }

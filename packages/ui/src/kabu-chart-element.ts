@@ -261,7 +261,7 @@ export class KabuChartElement extends HTMLElement {
     this.#feed = null
     this.#view = null
     this.#clearSymbol('')
-    this.#resetStream()
+    this.#renewStream()
     this.#setCover(null)
     for (const title of this.#titles) title.hidden = true
   }
@@ -430,15 +430,9 @@ export class KabuChartElement extends HTMLElement {
     this.#view?.refreshCursor()
   }
 
-  /** 换周期或品种后重新订阅。行情可能仍未恢复，所以保留中断状态，直到收到 live 或新的推送。 */
+  /** 换周期、品种或数据来源，或在页面上移动后重新订阅。行情可能仍未恢复，所以保留中断状态，直到收到 live 或新的推送。 */
   #renewStream(): void {
     this.#isResubscribed = true
-    this.#retryHistory = null
-    this.#renderNotice()
-  }
-
-  #resetStream(): void {
-    this.#isInterrupted = false
     this.#retryHistory = null
     this.#renderNotice()
   }

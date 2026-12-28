@@ -116,6 +116,7 @@ export class OverlayLayer {
         name: TRADE_OVERLAY, groupId: TRADE_GROUP, lock: true, extendData: markOf(group),
         points: [{ timestamp: bar.timestamp, value: group.side === 'buy' ? bar.low : bar.high }],
         onClick: (event: OverlayEvent<unknown>) => { this.#clicks += 1; this.#openTrade(event) },
+        onDoubleClick: () => { this.#clicks += 1 },
       }] : []
     }))
   }
@@ -148,6 +149,8 @@ export class OverlayLayer {
       onPressedMoveEnd: () => this.#emitDrawings(),
       // 不用 onSelected：KLineChart 只在换了图形时才触发，关闭面板后再点同一条线没有反应
       onClick: ({ overlay }) => { this.#clicks += 1; if (this.#pending === null) this.#select(overlay.id) },
+      // 连续点两次时，KLineChart 把第二次当作双击，不再触发 onClick
+      onDoubleClick: () => { this.#clicks += 1 },
       // 点另一条线时，旧线的取消选中发生在新线的点击之后
       onDeselected: ({ overlay }) => { if (overlay.id === this.#selectedId) this.#select(null) },
       onRemoved: ({ overlay }) => {
