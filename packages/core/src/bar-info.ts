@@ -12,7 +12,8 @@ export interface BarInfo extends Bar {
   readonly averages: readonly { readonly period: number; readonly value: number | null }[]
 }
 
-function floatSharesAt(history: readonly FloatShares[], date: string): number | null {
+/** 该日期有效的流通股数；没有时为 null */
+export function floatSharesAt(history: readonly FloatShares[], date: string): number | null {
   const latest = history
     .filter((item) => item.effectiveFrom <= date && item.shares > 0)
     .reduce<FloatShares | null>((best, item) => (!best || item.effectiveFrom > best.effectiveFrom ? item : best), null)

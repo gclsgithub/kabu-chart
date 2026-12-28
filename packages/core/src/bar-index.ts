@@ -3,6 +3,7 @@ import type { Bar, PeriodId } from './types'
 
 const MINUTE = 60_000
 const DAY = 24 * 60 * MINUTE
+const TOKYO_OFFSET = 9 * 60 * MINUTE
 const INTRADAY_SPANS: Partial<Record<PeriodId, number>> = {
   timeline: MINUTE, '1m': MINUTE, '5m': 5 * MINUTE, '15m': 15 * MINUTE, '60m': 60 * MINUTE,
 }
@@ -50,4 +51,27 @@ export function barIndexAt(bars: readonly Bar[], timestamp: number, period: Peri
   const index = lastIndexAtOrBefore(bars, timestamp)
   const bar = bars[index]
   return bar && covers(bar.timestamp, timestamp, period) ? index : null
+}
+
+/** K 线结束时刻（不含） */
+export function barEnd(start: number, period: PeriodId): number {
+  const span = INTRADAY_SPANS[period]
+  if (span !== undefined) return start + span
+  if (period === '1w') return start + 7 * DAY
+  if (period === '1d') return start + DAY
+  const [year = 0, month = 1] = tokyoDate(start).split('-').map(Number)
+  return Date.UTC(year, month, 1) - TOKYO_OFFSET
+}
+
+/**
+ * 另一张图上一根 K 线的时间段 [start, end)，对应这里的哪一根。
+ * 这里周期较短时取该段内最后一根，较长时取包含它的那一根，没有时返回 null。
+ */
+export function barIndexForSpan(
+  bars: readonly Bar[], span: { readonly start: number; readonly end: number }, period: PeriodId,
+): number | null {
+  const last = lastIndexAtOrBefore(bars, span.end - 1)
+  const bar = bars[last]
+  if (bar && bar.timestamp >= span.start) return last
+  return barIndexAt(bars, span.start, period)
 }

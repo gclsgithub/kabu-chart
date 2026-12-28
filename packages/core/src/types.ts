@@ -68,7 +68,7 @@ export interface ChartDataAdapter {
 
 export type IssueCode =
   | 'invalid-bar' | 'invalid-symbol' | 'symbol-failed' | 'load-failed' | 'history-failed' | 'optional-data-failed'
-  | 'invalid-rule-table' | 'invalid-trade' | 'unmatched-trade' | 'indicator-failed'
+  | 'invalid-rule-table' | 'invalid-trade' | 'unmatched-trade' | 'indicator-failed' | 'extension-failed'
 
 export interface ChartIssue {
   readonly code: IssueCode

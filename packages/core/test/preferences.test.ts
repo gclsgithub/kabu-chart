@@ -37,3 +37,13 @@ test('副图指标循环切换', () => {
   expect(nextSubIndicator('OBV')).toBe('MARGIN')
   expect(nextSubIndicator('MARGIN')).toBe('VOL')
 })
+
+test('不同图表的设置分开保存，未保存过时使用指定周期', () => {
+  const values = new Map<string, string>()
+  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) } }
+  savePreferences(storage, { ...DEFAULT_PREFERENCES, period: '5m' }, 'grid-1')
+  expect(loadPreferences(storage, 'grid-1', '1w').period).toBe('5m')
+  expect(loadPreferences(storage, 'grid-2', '1w').period).toBe('1w')
+  expect(loadPreferences(storage).period).toBe('1d')
+  expect(loadPreferences(memoryStorage('{坏数据'), 'grid-2', '1w').period).toBe('1w')
+})

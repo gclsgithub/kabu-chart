@@ -1,5 +1,5 @@
-import { expect, test } from 'vitest'
-import { loadDrawings, saveDrawings, type Drawing } from '../src'
+import { expect, test, vi } from 'vitest'
+import { loadDrawings, saveDrawings, watchDrawings, type Drawing } from '../src'
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const values = new Map(Object.entries(initial))
@@ -26,4 +26,16 @@ test('存储不可用时不抛出错误', () => {
   expect(loadDrawings(broken, 'A')).toEqual([])
   expect(saveDrawings(broken, 'A', [line])).toBe(false)
   expect(saveDrawings(null, 'A', [line])).toBe(false)
+})
+
+test('保存后通知其他图表，不通知保存方自己', () => {
+  const saver = vi.fn()
+  const peer = vi.fn()
+  const stops = [watchDrawings(saver), watchDrawings(peer)]
+  saveDrawings(memoryStorage(), 'A', [line], saver)
+  expect(saver).not.toHaveBeenCalled()
+  expect(peer).toHaveBeenCalledExactlyOnceWith('A', [line])
+  stops.forEach((stop) => stop())
+  saveDrawings(memoryStorage(), 'A', [line])
+  expect(peer).toHaveBeenCalledTimes(1)
 })

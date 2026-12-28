@@ -1,9 +1,10 @@
 export * from './types'
 export * from './preferences'
 export { BarFeed, PAGE_SIZE } from './bar-feed'
-export { barIndexAt, lastDateOf, lastIndexAtOrBefore } from './bar-index'
-export { barInfoAt, MA_PERIODS, type BarInfo } from './bar-info'
+export { barEnd, barIndexAt, barIndexForSpan, lastDateOf, lastIndexAtOrBefore } from './bar-index'
+export { barInfoAt, floatSharesAt, MA_PERIODS, type BarInfo } from './bar-info'
 export { findFloatSharesProblem, findSymbolProblem, validateBars, type ValidatedBars } from './validate'
+export { loadDailyBars } from './daily-history'
 export * from './drawings'
 export {
   DEFAULT_ICHIMOKU, ichimoku, ichimokuShift, isIchimokuParams, MAX_ICHIMOKU_PERIOD, type IchimokuParams, type IchimokuPoint,

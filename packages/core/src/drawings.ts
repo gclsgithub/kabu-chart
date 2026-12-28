@@ -36,12 +36,25 @@ export function loadDrawings(storage: PreferenceStorage | null, code: string): r
   }
 }
 
-export function saveDrawings(storage: PreferenceStorage | null, code: string, drawings: readonly Drawing[]): boolean {
+type DrawingListener = (code: string, drawings: readonly Drawing[]) => void
+const listeners = new Set<DrawingListener>()
+
+/** 同一页面里其他图表保存画线时通知，避免同一品种的两个图表互相覆盖。 */
+export function watchDrawings(listener: DrawingListener): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+/** origin 是保存方自己的监听函数，不会通知它。 */
+export function saveDrawings(
+  storage: PreferenceStorage | null, code: string, drawings: readonly Drawing[], origin?: DrawingListener,
+): boolean {
   if (!storage) return false
   try {
     storage.setItem(storageKey(code), JSON.stringify(drawings))
-    return true
   } catch {
     return false
   }
+  for (const listener of listeners) if (listener !== origin) listener(code, drawings)
+  return true
 }
