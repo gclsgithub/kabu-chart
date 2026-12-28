@@ -146,18 +146,37 @@ export class ChartView {
     const width = this.#candleWidth
     const barSpace = this.#isTimeline ? Math.max(BAR_SPACE.min, (width - RIGHT_OFFSET) / MINUTES_PER_DAY) : DEFAULT_BAR_SPACE
     this.#chart.setBarSpace(barSpace)
-    this.#chart.setOffsetRightDistance(this.#rightOffset(barSpace))
     this.#fitted = { width, barSpace }
+    this.#limitBlank()
+    this.#chart.setOffsetRightDistance(this.#rightOffset(barSpace))
   }
 
-  /** 宽度改变后重新显示分时全天。用户缩放或拖动过时不改动。 */
+  /**
+   * 不让缩小或拖动在两侧留下大片空白。
+   * 缩小到已加载的 K 线刚好铺满为止，有更早的历史时会自动补充，之后可以继续缩小。K 线很少时保持默认宽度，靠右显示。
+   */
+  #limitBlank(): void {
+    const count = this.bars.length
+    if (!this.#fitted || count === 0) return
+    const smallest = Math.max(BAR_SPACE.min, Math.min(this.#fitted.barSpace, this.#fillingBarSpace(count)))
+    const isFilled = this.#chart.getBarSpace().bar <= smallest
+    if (isFilled) this.#chart.setBarSpace(smallest)
+    const offset = this.#rightOffset(this.#chart.getBarSpace().bar)
+    this.#chart.setMaxOffsetLeftDistance(0)
+    this.#chart.setMaxOffsetRightDistance(offset)
+    const isAllShown = isFilled && smallest > BAR_SPACE.min
+    if (isAllShown || this.#chart.getOffsetRightDistance() > offset) this.#chart.setOffsetRightDistance(offset)
+  }
+
+  /** 宽度改变后重新显示分时全天。用户缩放或拖动过时，只避免留下空白。 */
   refitAfterResize(): void {
     const fitted = this.#fitted
-    if (!this.#isTimeline || !fitted || this.#candleWidth === fitted.width) return
+    if (!fitted || this.#candleWidth === fitted.width) return
     const isUntouched =
       Math.abs(this.#chart.getBarSpace().bar - fitted.barSpace) < FIT_TOLERANCE &&
       Math.abs(this.#chart.getOffsetRightDistance() - RIGHT_OFFSET) < FIT_TOLERANCE
-    if (isUntouched) this.fitInitialRange()
+    if (this.#isTimeline && isUntouched) this.fitInitialRange()
+    else this.#limitBlank()
   }
 
   /** 最新价标签与页头报价使用同一颜色，都相对基準値段判断。 */
@@ -184,6 +203,7 @@ export class ChartView {
     if (!this.#isTimeline) this.#createMainIndicator(appearance)
     // 查看历史时右侧没有空白，此时改留白会跳回最新
     const isAtLatest = this.#chart.getOffsetRightDistance() > 0
+    if (isMainChanged) this.#limitBlank()
     if (isMainChanged && isAtLatest && !this.#isTimeline) this.#chart.setOffsetRightDistance(this.#rightOffset(this.#chart.getBarSpace().bar))
     if (isIntraday(period)) {
       this.#chart.createIndicator({ name: SESSION_DIVIDER, paneId: CANDLE_PANE, extendData: { color: palette.muted } }, true)
@@ -219,9 +239,19 @@ export class ChartView {
     }, true)
   }
 
+  /** 一目均衡表的云伸到未来的 K 线数 */
+  get #futureCount(): number {
+    return !this.#isTimeline && this.#appearance?.mainIndicator === 'ICHIMOKU' ? ichimokuShift(this.#appearance.ichimokuParams) : 0
+  }
+
   #rightOffset(barSpace: number): number {
-    if (this.#isTimeline || this.#appearance?.mainIndicator !== 'ICHIMOKU') return RIGHT_OFFSET
-    return RIGHT_OFFSET + Math.min(ichimokuShift(this.#appearance.ichimokuParams) * barSpace, this.#candleWidth * MAX_FUTURE_RATIO)
+    return RIGHT_OFFSET + Math.min(this.#futureCount * barSpace, this.#candleWidth * MAX_FUTURE_RATIO)
+  }
+
+  /** 全部 K 线加上右侧留白刚好铺满时的宽度 */
+  #fillingBarSpace(count: number): number {
+    const width = this.#candleWidth - RIGHT_OFFSET
+    return Math.max(width / (count + this.#futureCount), (width - this.#candleWidth * MAX_FUTURE_RATIO) / count)
   }
 
   #marginOptions() {
@@ -402,6 +432,7 @@ export class ChartView {
     })
     // 每移动一个像素都会触发，直到惯性滑动停下。改变尺寸和收到新 K 线不会触发
     this.#chart.subscribeAction('onScroll', () => { if (!this.#isOwnScroll) this.#lastMoveAt = performance.now() })
+    this.#chart.subscribeAction('onZoom', () => this.#limitBlank())
     this.#chart.subscribeAction('onVisibleRangeChange', () => {
       this.refreshCursor()
       if (!this.#isShowingRange && !this.#wantedRange) this.events.onVisibleRange()
